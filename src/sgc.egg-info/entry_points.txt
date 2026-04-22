@@ -1,0 +1,2 @@
+[console_scripts]
+sgc = sgc.__main__:cli

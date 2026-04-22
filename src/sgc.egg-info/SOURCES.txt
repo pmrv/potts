@@ -1,0 +1,10 @@
+pyproject.toml
+src/sgc/__init__.py
+src/sgc/__main__.py
+src/sgc/py.typed
+src/sgc.egg-info/PKG-INFO
+src/sgc.egg-info/SOURCES.txt
+src/sgc.egg-info/dependency_links.txt
+src/sgc.egg-info/entry_points.txt
+src/sgc.egg-info/requires.txt
+src/sgc.egg-info/top_level.txt

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sgc"
+version = "0.1.0"
+description = "Ensemble Semi-Grand Canonical Monte Carlo for binary alloys"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "tqdm",
+    "ase",
+    "fleche",
+    "click",
+]
+
+[project.scripts]
+sgc = "sgc.__main__:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
