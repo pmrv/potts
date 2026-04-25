@@ -510,6 +510,17 @@ class MCResult:
             n_steps=total,
         )
 
+    def drop(self, name: str) -> 'MCResult':
+        """Return a new MCResult without observable *name*."""
+        return MCResult(
+            chains={key: {k: v for k, v in obs.items() if k != name}
+                    for key, obs in self.chains.items()},
+            acceptance_rates=self.acceptance_rates,
+            replica_swap_rates=self.replica_swap_rates,
+            checkpoint=self.checkpoint,
+            n_steps=self.n_steps,
+        )
+
     def bin(self, bins, transformers=None) -> 'HistogramResult':
         """
         Convert this result to a :class:`HistogramResult` by binning
@@ -570,7 +581,7 @@ class MCResult:
 
         comp_map = {k: _component_keys(k, chain_shapes[k]) for k in self.observable_names}
 
-        # ── build edges ───────────────────────────────────────
+        # ── build per-condition edges ─────────────────────────
         def _auto_edges(vals: np.ndarray, n_bins: int) -> np.ndarray:
             lo, hi = float(vals.min()), float(vals.max())
             ptp = hi - lo
@@ -581,59 +592,75 @@ class MCResult:
                 hi += 0.05 * ptp
             return np.linspace(lo, hi, n_bins + 1)
 
-        edges: Dict[str, np.ndarray] = {}
+        # edges[(T,dmu)][obs_key] → ndarray of bin edges
+        edges: Dict[Tuple[float, float], Dict[str, np.ndarray]] = {}
 
-        if isinstance(bins, int):
-            n_bins = bins
-            for k, comps in comp_map.items():
-                segs = [
-                    np.asarray(obs_dict[k][w], dtype=float)
-                    for obs_dict in self.chains.values()
-                    for w in range(len(obs_dict[k]))
-                    if obs_dict[k][w]
-                ]
-                if not segs:
-                    continue
-                stacked = np.concatenate(segs, axis=0)
-                if stacked.dtype.kind not in ('f', 'i', 'u'):
-                    continue
-                if chain_shapes[k] == ():
-                    edges[k] = _auto_edges(stacked, n_bins)
-                else:
-                    flat = stacked.reshape(len(stacked), -1)
-                    for exp_k, i in comps:
-                        edges[exp_k] = _auto_edges(flat[:, i], n_bins)
-        else:
-            for k, comps in comp_map.items():
-                if k in bins:
-                    e = _normalise_edges(bins[k])
-                    for exp_k, _ in comps:
-                        edges[exp_k] = e
-                else:
-                    for exp_k, _ in comps:
-                        if exp_k in bins:
-                            edges[exp_k] = _normalise_edges(bins[exp_k])
+        # Detect whether bins is per-condition or per-name
+        _per_condition = (isinstance(bins, dict)
+                          and bins
+                          and isinstance(next(iter(bins)), tuple))
+
+        for cond_key, obs_dict in self.chains.items():
+            cond_edges: Dict[str, np.ndarray] = {}
+
+            if isinstance(bins, int):
+                n_bins = bins
+                for k, comps in comp_map.items():
+                    segs = [
+                        np.asarray(obs_dict[k][w], dtype=float)
+                        for w in range(len(obs_dict[k]))
+                        if obs_dict[k][w]
+                    ]
+                    if not segs:
+                        continue
+                    stacked = np.concatenate(segs, axis=0)
+                    if stacked.dtype.kind not in ('f', 'i', 'u'):
+                        continue
+                    if chain_shapes[k] == ():
+                        cond_edges[k] = _auto_edges(stacked, n_bins)
+                    else:
+                        flat = stacked.reshape(len(stacked), -1)
+                        for exp_k, i in comps:
+                            cond_edges[exp_k] = _auto_edges(flat[:, i], n_bins)
+            elif _per_condition:
+                cond_edges = {k: np.asarray(v) for k, v in bins[cond_key].items()}
+            else:
+                for k, comps in comp_map.items():
+                    if k in bins:
+                        e = _normalise_edges(bins[k])
+                        for exp_k, _ in comps:
+                            cond_edges[exp_k] = e
+                    else:
+                        for exp_k, _ in comps:
+                            if exp_k in bins:
+                                cond_edges[exp_k] = _normalise_edges(bins[exp_k])
+
+            edges[cond_key] = cond_edges
 
         # ── initialise counts ─────────────────────────────────
         counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
-            key: {exp_k: [np.zeros(len(edges[exp_k]) - 1, dtype=np.int64)
+            key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
                           for _ in range(self.n_walkers)]
-                  for exp_k in edges}
+                  for exp_k in edges[key]}
             for key in self.chains
         }
 
-        # ── binning loop ──────────────────────────────────────
-        transformer_states: Dict[str, Any] = {}
-        for k, comps in comp_map.items():
-            active = [(exp_k, i) for exp_k, i in comps if exp_k in edges]
-            if not active:
-                continue
+        # ── binning loop (per condition) ──────────────────────
+        transformer_states: Dict[Tuple[float, float], Dict[str, Any]] = {}
+        for cond_key, obs_dict in self.chains.items():
+            cond_edges = edges[cond_key]
+            cond_tr_states: Dict[str, Any] = {}
 
-            fn = tr.get(k)
-            is_scalar = (chain_shapes[k] == ())
-            state = None
+            for k, comps in comp_map.items():
+                active = [(exp_k, i) for exp_k, i in comps
+                          if exp_k in cond_edges]
+                if not active:
+                    continue
 
-            for key, obs_dict in self.chains.items():
+                fn = tr.get(k)
+                is_scalar = (chain_shapes[k] == ())
+                state = None
+
                 for w, w_samples in enumerate(obs_dict[k]):
                     for raw in w_samples:
                         if fn is not None:
@@ -642,24 +669,27 @@ class MCResult:
                             v = raw
                         if is_scalar:
                             exp_k, _ = active[0]
-                            e = edges[exp_k]
+                            e = cond_edges[exp_k]
                             idx = int(np.clip(
                                 np.searchsorted(e, v, 'right') - 1,
                                 0, len(e) - 2,
                             ))
-                            counts[key][exp_k][w][idx] += 1
+                            counts[cond_key][exp_k][w][idx] += 1
                         else:
                             v_flat = np.asarray(v).ravel()
                             for exp_k, i in active:
-                                e = edges[exp_k]
+                                e = cond_edges[exp_k]
                                 idx = int(np.clip(
-                                    np.searchsorted(e, float(v_flat[i]), 'right') - 1,
+                                    np.searchsorted(e, float(v_flat[i]),
+                                                    'right') - 1,
                                     0, len(e) - 2,
                                 ))
-                                counts[key][exp_k][w][idx] += 1
+                                counts[cond_key][exp_k][w][idx] += 1
 
-            for exp_k, _ in active:
-                transformer_states[exp_k] = state
+                for exp_k, _ in active:
+                    cond_tr_states[exp_k] = state
+
+            transformer_states[cond_key] = cond_tr_states
 
         return HistogramResult(
             counts=counts,
@@ -713,12 +743,12 @@ class HistogramResult:
         ``counts[(T, dmu)][name][walker]`` → ``np.ndarray`` shape ``(n_bins,)``
         of ``int64`` bin counts.
     edges : dict
-        ``edges[key]`` → ``np.ndarray`` shape ``(n_bins + 1,)`` shared
-        across all condition keys and walkers.  Bin *i* covers ``[edges[i], edges[i+1])``.
+        ``edges[(T, dmu)][name]`` → ``np.ndarray`` shape ``(n_bins + 1,)``
+        of bin edges for that condition.  Bin *i* covers ``[edges[i], edges[i+1])``.
     """
 
     counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]]  # {(T,dmu): {obs: [walker]}}
-    edges:  Dict[str, np.ndarray]
+    edges:  Dict[Tuple[float, float], Dict[str, np.ndarray]]        # {(T,dmu): {obs: edges}}
 
     acceptance_rates:   np.ndarray
     replica_swap_rates: Dict[str, float]
@@ -727,8 +757,8 @@ class HistogramResult:
 
     # Stateful transformers applied before binning.
     # Signature: (value, state) -> (transformed_value, new_state)
-    transformers:       Dict[str, Callable] = field(default_factory=dict)
-    transformer_states: Dict[str, Any]      = field(default_factory=dict)
+    transformers:       Dict[str, Callable]                          = field(default_factory=dict)
+    transformer_states: Dict[Tuple[float, float], Dict[str, Any]]   = field(default_factory=dict)
 
     # ── derived ───────────────────────────────────────────
     @property
@@ -775,7 +805,7 @@ class HistogramResult:
                 f"Available: {self.observable_names}"
             )
         key     = self._condition_key(T, dmu)
-        e       = self.edges[name]
+        e       = self.edges[key][name]
         centers = 0.5 * (e[:-1] + e[1:])
         walker_counts = self.counts[key][name]
         if walker is not None:
@@ -819,8 +849,9 @@ class HistogramResult:
             f"  Temperatures   : {self.conditions.temperatures.tolist()} K",
             f"  Δμ values      : {self.conditions.delta_mus.tolist()} eV",
         ]
+        first_key = next(iter(self.edges))
         for name in self.observable_names:
-            n_bins = len(self.edges[name]) - 1
+            n_bins = len(self.edges[first_key][name]) - 1
             mu = self.mean(name)
             sd = self.std(name)
             lines.append(
@@ -837,7 +868,11 @@ class HistogramResult:
         return "\n".join(lines)
 
     def combine(self, other: 'HistogramResult') -> 'HistogramResult':
-        """Merge two sequential runs by summing bin counts."""
+        """Merge two sequential runs by summing bin counts.
+
+        Both results must have the same per-condition edges (i.e. from the
+        same ``bin()`` call or from ``resume_histogram``).
+        """
         combined = {
             key: {
                 obs: [np.asarray(self.counts[key][obs][w])
@@ -851,7 +886,7 @@ class HistogramResult:
         total = ow + nw
         return HistogramResult(
             counts=combined,
-            edges=self.edges,
+            edges=self.edges,  # edges must match
             acceptance_rates=(
                 self.acceptance_rates * ow + other.acceptance_rates * nw
             ) / total,
@@ -866,9 +901,28 @@ class HistogramResult:
             transformer_states=other.transformer_states,
         )
 
+    def drop(self, name: str) -> 'HistogramResult':
+        """Return a new HistogramResult without observable *name*."""
+        return HistogramResult(
+            counts={key: {k: v for k, v in obs.items() if k != name}
+                    for key, obs in self.counts.items()},
+            edges={key: {k: v for k, v in obs.items() if k != name}
+                   for key, obs in self.edges.items()},
+            acceptance_rates=self.acceptance_rates,
+            replica_swap_rates=self.replica_swap_rates,
+            checkpoint=self.checkpoint,
+            n_steps=self.n_steps,
+            transformers={k: v for k, v in self.transformers.items()
+                          if k != name},
+            transformer_states={
+                key: {k: v for k, v in obs.items() if k != name}
+                for key, obs in self.transformer_states.items()},
+        )
+
     def __repr__(self) -> str:
-        first = self.observable_names[0] if self.observable_names else '?'
-        n_bins = len(self.edges.get(first, [None, None])) - 1
+        first_key = next(iter(self.edges))
+        first_obs = self.observable_names[0] if self.observable_names else '?'
+        n_bins = len(self.edges[first_key].get(first_obs, [None, None])) - 1
         return (
             f"HistogramResult(n_steps={self.n_steps}, "
             f"n_bins≈{n_bins}, "
@@ -928,32 +982,39 @@ class _HistogramAccumulator:
     transformer_states: dict        = field(init=False)
 
     def __post_init__(self):
-        self.counts = {
-            (float(T), float(dmu)): {k: [np.zeros(len(self.edges[k]) - 1, dtype=np.int64)
-                                         for _ in range(self.n_w)]
-                                     for k in self.edges}
-            for T   in self.temps
-            for dmu in self.delta_mus
-        }
-        self.transformer_states = {
-            k: self.initial_states.get(k) for k in self.edges
-        }
+        self.counts = {}
+        self.transformer_states = {}
+        for T in self.temps:
+            for dmu in self.delta_mus:
+                key = (float(T), float(dmu))
+                cond_edges = self.edges[key]
+                self.counts[key] = {
+                    k: [np.zeros(len(cond_edges[k]) - 1, dtype=np.int64)
+                        for _ in range(self.n_w)]
+                    for k in cond_edges
+                }
+                self.transformer_states[key] = {
+                    k: self.initial_states.get(key, {}).get(k)
+                    for k in cond_edges
+                }
 
     def record(self, t, d, w, E, struct):
         key = (float(self.temps[t]), float(self.delta_mus[d]))
+        cond_edges = self.edges[key]
+        cond_states = self.transformer_states[key]
         for obs_name, fn in self.observables.items():
             val = E if obs_name == 'energy' else fn(struct)
             exp = self.expansion[obs_name]
             if exp is None:
-                if obs_name in self.edges:
+                if obs_name in cond_edges:
                     tr = self.transformers.get(obs_name)
                     if tr is not None:
-                        v, self.transformer_states[obs_name] = tr(
-                            val, self.transformer_states[obs_name]
+                        v, cond_states[obs_name] = tr(
+                            val, cond_states[obs_name]
                         )
                     else:
                         v = val
-                    e = self.edges[obs_name]
+                    e = cond_edges[obs_name]
                     idx = int(np.clip(
                         np.searchsorted(e, v, side='right') - 1,
                         0, len(e) - 2,
@@ -961,15 +1022,15 @@ class _HistogramAccumulator:
                     self.counts[key][obs_name][w][idx] += 1
             else:
                 for k in exp:
-                    if k in self.edges:
+                    if k in cond_edges:
                         tr = self.transformers.get(k)
                         if tr is not None:
-                            v, self.transformer_states[k] = tr(
-                                val[k], self.transformer_states[k]
+                            v, cond_states[k] = tr(
+                                val[k], cond_states[k]
                             )
                         else:
                             v = val[k]
-                        e = self.edges[k]
+                        e = cond_edges[k]
                         idx = int(np.clip(
                             np.searchsorted(e, v, side='right') - 1,
                             0, len(e) - 2,

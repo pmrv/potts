@@ -70,8 +70,11 @@ assert combined.n_steps == result.n_steps + r2.n_steps
 # ── 4. bin → HistogramResult ──────────────────────────────
 print("\n=== bin (MCResult → HistogramResult) ===")
 hist = result.bin(20)
-print(f"  histogram keys: {list(hist.edges.keys())}")
+first_cond = next(iter(hist.edges))
+print(f"  conditions: {list(hist.edges.keys())}")
+print(f"  observables: {list(hist.edges[first_cond].keys())}")
 assert len(hist.edges) > 0
+assert len(hist.edges[first_cond]) > 0
 
 # ── 5. CanonicalMC run ───────────────────────────────────
 print("\n=== CanonicalMC.run ===")
