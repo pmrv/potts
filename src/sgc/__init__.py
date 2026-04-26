@@ -250,23 +250,20 @@ class MCResult:
         if auto_thin:
             taus = self.autocorrelation_time(name, T=key[0], dmu=key[1])
 
-        def _stride(tau: float) -> int:
-            return max(1, round(float(tau))) if np.isfinite(tau) else 1
-
         if walker is not None:
             arr = np.asarray(raw[walker])
             if auto_thin:
-                arr = arr[:: _stride(taus[walker])]
+                arr = arr[:: _tau_stride(taus[walker])]
             return arr
 
         arrays = [np.asarray(raw[w]) for w in range(self.n_walkers)]
 
         if auto_thin:
             if flat:
-                thinned = [a[:: _stride(taus[w])] for w, a in enumerate(arrays)]
+                thinned = [a[:: _tau_stride(taus[w])] for w, a in enumerate(arrays)]
                 return np.concatenate(thinned, axis=0)
             else:
-                stride = _stride(np.nanmax(taus))
+                stride = _tau_stride(np.nanmax(taus))
                 min_len = min(len(a) for a in arrays)
                 return np.array([a[:min_len:stride] for a in arrays])
 
@@ -323,9 +320,6 @@ class MCResult:
         if not keys:
             return pd.DataFrame(columns=['temperature', 'delta_mu', 'walker', 'step'] + names)
 
-        def _stride(tau: float) -> int:
-            return max(1, round(float(tau))) if np.isfinite(tau) else 1
-
         col_temperature: List[np.ndarray] = []
         col_delta_mu:    List[np.ndarray] = []
         col_walker:      List[np.ndarray] = []
@@ -337,7 +331,7 @@ class MCResult:
             cond_chains = self.chains[key]
             for w in range(self.n_walkers):
                 if auto_thin:
-                    stride = _stride(max(
+                    stride = _tau_stride(max(
                         float(self.autocorrelation_time(name, T=T_val, dmu=dmu_val)[w])
                         for name in names
                     ))
@@ -1996,6 +1990,11 @@ def _default_observables(elements: np.ndarray, calc=None) -> Dict[str, Callable]
 
     return obs
 
+
+
+def _tau_stride(tau: float) -> int:
+    """Convert autocorrelation time to an integer stride (≥1)."""
+    return max(1, round(float(tau))) if np.isfinite(tau) else 1
 
 
 def _condition_key(keys, T, dmu) -> Tuple[float, float]:

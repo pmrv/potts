@@ -6,7 +6,7 @@ from collections import Counter
 
 from sgc import (
     MCResult, HistogramResult, Conditions, Checkpoint,
-    _run_walker, _integrated_autocorr,
+    _run_walker, _integrated_autocorr, _tau_stride,
     _normalise_edges, _condition_key, _combine_stats,
     _MCAccumulator, _HistogramAccumulator,
 )
@@ -400,6 +400,21 @@ class TestAutocorr:
         x = np.cumsum(rng.normal(size=20))
         tau = _integrated_autocorr(x, c=1e6)
         assert isinstance(tau, float)
+
+
+class TestTauStride:
+    def test_finite_tau(self):
+        assert _tau_stride(3.7) == 4
+        assert _tau_stride(1.0) == 1
+
+    def test_nan_returns_one(self):
+        assert _tau_stride(np.nan) == 1
+
+    def test_inf_returns_one(self):
+        assert _tau_stride(np.inf) == 1
+
+    def test_small_tau_clamps_to_one(self):
+        assert _tau_stride(0.3) == 1
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -930,6 +945,25 @@ class TestHistogramAccumulator:
         acc.record(0, 0, 0, 2.0, None)  # doubled → 4.0 → bin 4
         key = (300.0, 0.0)
         assert acc.counts[key]['energy'][0][4] == 1
+
+    def test_record_with_expansion(self):
+        """Cover the dict-observable expansion path in _HistogramAccumulator.record."""
+        observables = {'vec': lambda s: {'x': 3.0, 'y': 7.0}}
+        expansion = {'vec': ['x', 'y']}
+        chain_keys = ['x', 'y']
+        temps = np.array([300.0])
+        dmus = np.array([0.0])
+        edges = {(300.0, 0.0): {
+            'x': np.linspace(0, 10, 11),
+            'y': np.linspace(0, 10, 11),
+        }}
+        acc = _HistogramAccumulator(
+            observables, expansion, chain_keys,
+            temps, dmus, 1, edges, transformers={})
+        acc.record(0, 0, 0, 0.0, None)
+        key = (300.0, 0.0)
+        assert acc.counts[key]['x'][0][3] == 1   # x=3.0 → bin 3
+        assert acc.counts[key]['y'][0][7] == 1   # y=7.0 → bin 7
 
     def test_build_returns_histogram_result(self):
         acc = self._make()
