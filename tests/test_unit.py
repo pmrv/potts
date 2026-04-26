@@ -440,6 +440,33 @@ class TestGetAutoThin:
 # MCResult.table
 # ═══════════════════════════════════════════════════════════════
 
+class TestFilterConditionKeys:
+    def test_no_filter(self):
+        keys = [(300.0, 0.0), (600.0, 0.1)]
+        assert MCResult._filter_condition_keys(keys) == keys
+
+    def test_filter_T_scalar(self):
+        keys = [(300.0, 0.0), (600.0, 0.0)]
+        assert MCResult._filter_condition_keys(keys, T=300.0) == [(300.0, 0.0)]
+
+    def test_filter_T_list(self):
+        keys = [(300.0, 0.0), (600.0, 0.0), (900.0, 0.0)]
+        assert MCResult._filter_condition_keys(keys, T=[300.0, 900.0]) == [
+            (300.0, 0.0), (900.0, 0.0)]
+
+    def test_filter_dmu(self):
+        keys = [(300.0, -0.1), (300.0, 0.1)]
+        assert MCResult._filter_condition_keys(keys, dmu=0.1) == [(300.0, 0.1)]
+
+    def test_filter_both(self):
+        keys = [(300.0, -0.1), (300.0, 0.1), (600.0, -0.1), (600.0, 0.1)]
+        assert MCResult._filter_condition_keys(keys, T=300.0, dmu=0.1) == [(300.0, 0.1)]
+
+    def test_filter_no_match(self):
+        keys = [(300.0, 0.0)]
+        assert MCResult._filter_condition_keys(keys, T=999.0) == []
+
+
 class TestTable:
     def test_table_default_names(self):
         r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
