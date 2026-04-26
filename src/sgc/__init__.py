@@ -1447,6 +1447,100 @@ class EnsembleMC(ABC):
         return t_accepts, t_attempts, dmu_accepts, dmu_attempts
 
     # ── internal engine ───────────────────────────────────────
+    def _resolve_observables(self):
+        """Turn self.observables (None, list, or dict) into a callable dict."""
+        obs_spec = self.observables
+        calc = self.base.calc
+        if obs_spec is None:
+            return _default_observables(self.elements, calc)
+        if isinstance(obs_spec, list):
+            all_defaults = _default_observables(self.elements, calc)
+            return {k: all_defaults[k] for k in obs_spec}
+        return obs_spec
+
+    @staticmethod
+    def _create_rngs(seed, n_temps, n_dmus, n_walkers):
+        """Build a deterministic 3-D RNG grid plus a swap RNG."""
+        raw_seed = seed if seed is not None else np.random.SeedSequence().entropy
+        child_seeds = np.random.SeedSequence(raw_seed).spawn(
+            n_temps * n_dmus * n_walkers + 1)
+        rngs = [
+            [
+                [np.random.Generator(np.random.MT19937(
+                    child_seeds[(t * n_dmus + d) * n_walkers + w]))
+                 for w in range(n_walkers)]
+                for d in range(n_dmus)
+            ]
+            for t in range(n_temps)
+        ]
+        rng_swap = np.random.Generator(np.random.MT19937(child_seeds[-1]))
+        return rngs, rng_swap
+
+    @staticmethod
+    def _probe_observables(observables, probe_struct, probe_energy):
+        """Discover which observables return dicts (expansion map)."""
+        expansion: Dict[str, Optional[List[str]]] = {}
+        chain_keys: List[str] = []
+        for obs_name, fn in observables.items():
+            val = probe_energy if obs_name == 'energy' else fn(probe_struct)
+            if isinstance(val, dict):
+                keys = list(val.keys())
+                expansion[obs_name] = keys
+                chain_keys.extend(keys)
+            else:
+                expansion[obs_name] = None
+                chain_keys.append(obs_name)
+        return expansion, chain_keys
+
+    @staticmethod
+    def _make_executor(n_workers):
+        """Return a loky executor or None for serial execution."""
+        if n_workers > 1:
+            import os
+            from joblib.externals.loky import get_reusable_executor
+            threads_per_worker = max(1, (os.cpu_count() or 1) // n_workers)
+            return get_reusable_executor(
+                max_workers=n_workers,
+                initializer=_worker_init,
+                initargs=(threads_per_worker,),
+            )
+        return None
+
+    @staticmethod
+    def _package_result(accumulator, n_accepted, n_proposed, structures,
+                        temps, delta_mus, elements, comp_grid,
+                        n_temps, n_dmus, n_walkers, n_steps,
+                        t_accepts, t_attempts, dmu_accepts, dmu_attempts):
+        """Bundle mutable state into a frozen result object."""
+        acceptance_rates = n_accepted / np.maximum(n_proposed, 1)
+        final_structures = [
+            [[structures[t][d][w].copy() for w in range(n_walkers)]
+             for d in range(n_dmus)]
+            for t in range(n_temps)
+        ]
+        comp_array = np.array(
+            [[float(comp_grid[t][d]) if comp_grid[t][d] is not None else np.nan
+              for d in range(n_dmus)]
+             for t in range(n_temps)],
+            dtype=float,
+        )
+        checkpoint = Checkpoint(
+            conditions=Conditions(
+                temperatures=temps, delta_mus=delta_mus,
+                compositions=comp_array, elements=elements,
+            ),
+            structures=final_structures,
+        )
+        return accumulator.build(
+            acceptance_rates=acceptance_rates,
+            replica_swap_rates={
+                'T':   t_accepts / t_attempts if t_attempts > 0 else 0.0,
+                'dmu': dmu_accepts / dmu_attempts if dmu_attempts > 0 else 0.0,
+            },
+            checkpoint=checkpoint,
+            n_steps=n_steps,
+        )
+
     @fl.fleche(hash_code=True, ignore='progress')
     def _execute(
         self,
@@ -1465,84 +1559,31 @@ class EnsembleMC(ABC):
         n_dmus    = len(delta_mus)
         n_walkers = self.n_walkers
 
-        if self.n_workers > 1:
-            import os
-            from joblib.externals.loky import get_reusable_executor
-            threads_per_worker = max(1, (os.cpu_count() or 1) // self.n_workers)
-            executor = get_reusable_executor(
-                max_workers=self.n_workers,
-                initializer=_worker_init,
-                initargs=(threads_per_worker,),
-            )
-        else:
-            executor = None
+        executor    = self._make_executor(self.n_workers)
+        observables = self._resolve_observables()
 
-        # Resolve observables (None or string list → callables from defaults)
-        obs_spec = self.observables
-        calc = self.base.calc
-        if obs_spec is None:
-            observables = _default_observables(elements, calc)
-        elif isinstance(obs_spec, list):
-            all_defaults = _default_observables(elements, calc)
-            observables = {k: all_defaults[k] for k in obs_spec}
-        else:
-            observables = obs_spec
+        rngs, rng_swap = self._create_rngs(
+            self.seed, n_temps, n_dmus, n_walkers)
 
-        # ── RNG hierarchy ─────────────────────────────────────
-        raw_seed = (self.seed if self.seed is not None
-                    else np.random.SeedSequence().entropy)
-        seed_seq    = np.random.SeedSequence(raw_seed)
-        child_seeds = seed_seq.spawn(n_temps * n_dmus * n_walkers + 1)
-        rngs = [
-            [
-                [np.random.Generator(np.random.MT19937(
-                    child_seeds[(t * n_dmus + d) * n_walkers + w]))
-                 for w in range(n_walkers)]
-                for d in range(n_dmus)
-            ]
-            for t in range(n_temps)
-        ]
-        rng_swap = np.random.Generator(
-            np.random.MT19937(child_seeds[-1])
-        )
-
-        # ── composition hints (one per grid point, computed once) ─
         comp_grid = [
             [self._guess_composition(float(temps[t]), float(delta_mus[d]))
              for d in range(n_dmus)]
             for t in range(n_temps)
         ]
-
-        # ── mutable walker state ───────────────────────────────
         structures, energies = self._init_structures(
-            n_temps, n_dmus, n_walkers, elements, rngs, initial_structures,
-            comp_grid=comp_grid,
+            n_temps, n_dmus, n_walkers, elements, rngs,
+            initial_structures, comp_grid=comp_grid,
         )
         n_accepted = np.zeros((n_temps, n_dmus, n_walkers), dtype=np.intp)
         n_proposed = np.zeros((n_temps, n_dmus, n_walkers), dtype=np.intp)
 
-        # ── probe observables to discover dict-returners ──────
-        expansion: Dict[str, Optional[List[str]]] = {}
-        chain_keys: List[str] = []
+        expansion, chain_keys = self._probe_observables(
+            observables, structures[0][0][0], energies[0, 0, 0])
 
-        probe_struct = structures[0][0][0]
-        probe_energy = energies[0, 0, 0]
-
-        for obs_name, fn in observables.items():
-            val = probe_energy if obs_name == 'energy' else fn(probe_struct)
-            if isinstance(val, dict):
-                keys = list(val.keys())
-                expansion[obs_name] = keys
-                chain_keys.extend(keys)
-            else:
-                expansion[obs_name] = None
-                chain_keys.append(obs_name)
-
-        # ── accumulator ───────────────────────────────────────
         if accumulator_factory is None:
             accumulator_factory = _MCAccumulator
-        accumulator = accumulator_factory(observables, expansion, chain_keys,
-                                          temps, delta_mus, n_walkers)
+        accumulator = accumulator_factory(
+            observables, expansion, chain_keys, temps, delta_mus, n_walkers)
 
         t_accepts = t_attempts = dmu_accepts = dmu_attempts = 0
         total_sweeps = burn_in + n_steps
@@ -1565,39 +1606,11 @@ class EnsembleMC(ABC):
             dmu_accepts  += da
             dmu_attempts += dat
 
-        # ── package result ────────────────────────────────────
-        acceptance_rates = n_accepted / np.maximum(n_proposed, 1)
-
-        final_structures = [
-            [[structures[t][d][w].copy() for w in range(n_walkers)]
-             for d in range(n_dmus)]
-            for t in range(n_temps)
-        ]
-
-        comp_array = np.array(
-            [[float(comp_grid[t][d]) if comp_grid[t][d] is not None else np.nan
-              for d in range(n_dmus)]
-             for t in range(n_temps)],
-            dtype=float,
-        )
-        checkpoint = Checkpoint(
-            conditions=Conditions(
-                temperatures=temps,
-                delta_mus=delta_mus,
-                compositions=comp_array,
-                elements=elements,
-            ),
-            structures=final_structures,
-        )
-
-        return accumulator.build(
-            acceptance_rates=acceptance_rates,
-            replica_swap_rates={
-                'T':   t_accepts / t_attempts if t_attempts > 0 else 0.0,
-                'dmu': dmu_accepts / dmu_attempts if dmu_attempts > 0 else 0.0,
-            },
-            checkpoint=checkpoint,
-            n_steps=n_steps,
+        return self._package_result(
+            accumulator, n_accepted, n_proposed, structures,
+            temps, delta_mus, elements, comp_grid,
+            n_temps, n_dmus, n_walkers, n_steps,
+            t_accepts, t_attempts, dmu_accepts, dmu_attempts,
         )
 
 
