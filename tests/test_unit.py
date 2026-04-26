@@ -1,8 +1,8 @@
 """Unit tests for sgc internals — no simulations, no external calculators."""
+import pickle
 import numpy as np
 import pytest
 from collections import Counter
-from unittest.mock import MagicMock
 
 from sgc import (
     MCResult, HistogramResult, Conditions, Checkpoint,
@@ -112,7 +112,11 @@ class TestMCResult:
         T = r.conditions.temperatures[1]
         dmu = r.conditions.delta_mus[1]
         E = r.get('energy', T=T, dmu=dmu)
-        assert len(E) > 0
+        # verify we got the right condition's data
+        key = (float(T), float(dmu))
+        expect = np.concatenate([np.asarray(r.chains[key]['energy'][w])
+                                 for w in range(r.n_walkers)])
+        np.testing.assert_array_equal(E, expect)
 
     def test_combine(self):
         a = _mcresult(n_samples=10, seed=0)
@@ -121,6 +125,23 @@ class TestMCResult:
         assert c.n_steps == 15
         E = c.get('energy')
         assert len(E) == 2 * 15  # 2 walkers × 15 samples
+
+    def test_combine_data_integrity(self):
+        a = _mcresult(n_samples=10, seed=0)
+        b = _mcresult(n_samples=10, seed=1)
+        c = a.combine(b)
+        key = next(iter(a.chains))
+        # per-walker chains are concatenated
+        for w in range(2):
+            expect = a.chains[key]['energy'][w] + b.chains[key]['energy'][w]
+            np.testing.assert_array_equal(c.chains[key]['energy'][w], expect)
+
+    def test_combine_averages_acceptance(self):
+        a = _mcresult(n_samples=10)
+        b = _mcresult(n_samples=10)
+        c = a.combine(b)
+        np.testing.assert_allclose(
+            c.acceptance_rates, 0.5 * a.acceptance_rates + 0.5 * b.acceptance_rates)
 
     def test_drop(self):
         r = _mcresult()
@@ -131,6 +152,22 @@ class TestMCResult:
     def test_repr(self):
         r = _mcresult()
         assert 'MCResult' in repr(r)
+
+    def test_pickle_round_trip(self):
+        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=3, n_samples=15)
+        r2 = pickle.loads(pickle.dumps(r))
+        assert r2.n_steps == r.n_steps
+        assert r2.observable_names == r.observable_names
+        np.testing.assert_array_equal(r2.acceptance_rates, r.acceptance_rates)
+        key = next(iter(r.chains))
+        np.testing.assert_array_equal(r2.chains[key]['energy'][0],
+                                      r.chains[key]['energy'][0])
+
+    def test_auto_thin(self):
+        r = _mcresult(n_walkers=2, n_samples=100)
+        E_raw = r.get('energy')
+        E_thin = r.get('energy', auto_thin=True)
+        assert len(E_thin) <= len(E_raw)
 
     def test_summary(self):
         r = _mcresult()
@@ -207,6 +244,12 @@ class TestBin:
         hb = b.bin(ha.edges)  # reuse edges
         hc = ha.combine(hb)
         assert hc.n_steps == 40
+        # counts are actually summed
+        key = next(iter(ha.counts))
+        for w in range(2):
+            np.testing.assert_array_equal(
+                hc.counts[key]['energy'][w],
+                ha.counts[key]['energy'][w] + hb.counts[key]['energy'][w])
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -216,13 +259,27 @@ class TestBin:
 class TestHistogramResult:
     @pytest.fixture()
     def hist(self):
-        return _mcresult(n_temps=2, n_samples=50).bin(15)
+        return _mcresult(n_temps=2, n_dmus=2, n_samples=50).bin(15)
 
     def test_get_returns_centers_and_counts(self, hist):
         centers, counts = hist.get('energy')
         assert len(centers) == 15
         assert len(counts) == 15
         assert counts.sum() > 0
+
+    def test_get_specific_condition(self, hist):
+        keys = list(hist.edges.keys())
+        assert len(keys) == 4  # 2T × 2dmu
+        c1, cnt1 = hist.get('energy', T=keys[0][0], dmu=keys[0][1])
+        c2, cnt2 = hist.get('energy', T=keys[-1][0], dmu=keys[-1][1])
+        # different conditions can have different edges
+        assert len(c1) == 15 and len(c2) == 15
+
+    def test_get_per_walker(self, hist):
+        _, cnt_all = hist.get('energy')
+        _, cnt_w0 = hist.get('energy', walker=0)
+        _, cnt_w1 = hist.get('energy', walker=1)
+        np.testing.assert_array_equal(cnt_all, cnt_w0 + cnt_w1)
 
     def test_mean_finite(self, hist):
         mu = hist.mean('energy')
@@ -249,19 +306,27 @@ class TestHistogramResult:
 # _run_walker (free function)
 # ═══════════════════════════════════════════════════════════════
 
+class _FakeStruct:
+    """Minimal stand-in for an ASE Atoms object."""
+    def __init__(self, symbols):
+        self.symbols = list(symbols)
+
+
 class TestRunWalker:
+    SYMBOLS = ['Au'] * 4 + ['Pt'] * 4
+
     def _make_proposal(self, accept_energy):
         """Proposal that always returns a fixed energy."""
         def proposal(struct, rng):
-            return struct, accept_energy, Counter({'Au': 4, 'Pt': 4})
+            return struct, accept_energy, Counter(struct.symbols)
         return proposal
 
-    def _log_accept(self, e_before, e_after, c_before, c_after, beta, dmu):
+    @staticmethod
+    def _log_accept(e_before, e_after, c_before, c_after, beta, dmu):
         return -beta * (e_after - e_before)
 
     def test_all_accepted_when_energy_drops(self):
-        struct = MagicMock()
-        struct.symbols = ['Au'] * 4 + ['Pt'] * 4
+        struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(0)
         proposal = self._make_proposal(-100.0)  # very low → always accept
         s, e, r, n_prop, n_acc = _run_walker(
@@ -271,8 +336,7 @@ class TestRunWalker:
         assert e == -100.0
 
     def test_none_accepted_when_energy_rises(self):
-        struct = MagicMock()
-        struct.symbols = ['Au'] * 4 + ['Pt'] * 4
+        struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(0)
         proposal = self._make_proposal(1e6)  # very high → never accept
         s, e, r, n_prop, n_acc = _run_walker(
@@ -283,8 +347,7 @@ class TestRunWalker:
         assert e == 0.0  # unchanged
 
     def test_returns_correct_tuple(self):
-        struct = MagicMock()
-        struct.symbols = ['Au'] * 4 + ['Pt'] * 4
+        struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(42)
         proposal = self._make_proposal(-1.0)
         result = _run_walker(struct, 0.0, 1.0, 0.0, rng, 5,
