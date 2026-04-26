@@ -965,6 +965,20 @@ class _HistogramAccumulator:
                     for k in cond_edges
                 }
 
+    def _bin_one(self, key, chain_key, raw_val, w, cond_states):
+        """Transform (if needed) and bin a single scalar value."""
+        tr = self.transformers.get(chain_key)
+        if tr is not None:
+            v, cond_states[chain_key] = tr(raw_val, cond_states[chain_key])
+        else:
+            v = raw_val
+        e = self.edges[key][chain_key]
+        idx = int(np.clip(
+            np.searchsorted(e, v, side='right') - 1,
+            0, len(e) - 2,
+        ))
+        self.counts[key][chain_key][w][idx] += 1
+
     def record(self, t, d, w, E, struct):
         key = (float(self.temps[t]), float(self.delta_mus[d]))
         cond_edges = self.edges[key]
@@ -974,35 +988,11 @@ class _HistogramAccumulator:
             exp = self.expansion[obs_name]
             if exp is None:
                 if obs_name in cond_edges:
-                    tr = self.transformers.get(obs_name)
-                    if tr is not None:
-                        v, cond_states[obs_name] = tr(
-                            val, cond_states[obs_name]
-                        )
-                    else:
-                        v = val
-                    e = cond_edges[obs_name]
-                    idx = int(np.clip(
-                        np.searchsorted(e, v, side='right') - 1,
-                        0, len(e) - 2,
-                    ))
-                    self.counts[key][obs_name][w][idx] += 1
+                    self._bin_one(key, obs_name, val, w, cond_states)
             else:
                 for k in exp:
                     if k in cond_edges:
-                        tr = self.transformers.get(k)
-                        if tr is not None:
-                            v, cond_states[k] = tr(
-                                val[k], cond_states[k]
-                            )
-                        else:
-                            v = val[k]
-                        e = cond_edges[k]
-                        idx = int(np.clip(
-                            np.searchsorted(e, v, side='right') - 1,
-                            0, len(e) - 2,
-                        ))
-                        self.counts[key][k][w][idx] += 1
+                        self._bin_one(key, k, val[k], w, cond_states)
 
     def build(self, **kwargs) -> 'HistogramResult':
         return HistogramResult(
