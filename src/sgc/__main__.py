@@ -5,6 +5,8 @@ import os
 import pickle
 import sys
 import click
+import fleche as fl
+from fleche.config import cache_from_config
 from pathlib import Path
 
 # ── helpers ───────────────────────────────────────────────
@@ -139,11 +141,34 @@ def _run_epochs(sampler, first_result, epochs, bins, n_steps, outdir, stem,
         hist = hist.combine(result.bin(hist.edges))
         _save(hist, os.path.join(outdir, f"{stem}_epoch_{epoch:03d}.pkl"))
 
+# ── fleche cache setup ────────────────────────────────────
+
+_DEFAULT_CACHE_DIR = os.path.join(
+    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')),
+    'sgc', 'fleche',
+)
+
+def _sgc_cache(cache_dir: str) -> fl.caches.BaseCache:
+    """Build a persistent fleche cache rooted under *cache_dir*."""
+    return cache_from_config({
+        'values': {'type': 'cloudpickle', 'root': os.path.join(cache_dir, 'values')},
+        'calls':  {'type': 'cloudpickle', 'root': os.path.join(cache_dir, 'calls')},
+    })
+
 # ── CLI root ──────────────────────────────────────────────
 
 @click.group()
-def cli():
+@click.option('--cache-dir', default=_DEFAULT_CACHE_DIR, show_default=True,
+              envvar='SGC_CACHE_DIR',
+              help='Fleche cache directory for memoised MC results.')
+@click.pass_context
+def cli(ctx, cache_dir):
     """Ensemble (Semi-)Grand Canonical Monte Carlo."""
+    ctx.ensure_object(dict)
+    sgc_cache = _sgc_cache(cache_dir)
+    cm = fl.cache(sgc_cache)
+    cm.__enter__()
+    ctx.call_on_close(lambda: cm.__exit__(None, None, None))
 
 # ── run ───────────────────────────────────────────────────
 
