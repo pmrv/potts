@@ -8,6 +8,7 @@ from sgc import (
     MCResult, HistogramResult, Conditions, Checkpoint,
     _run_walker, _integrated_autocorr,
     _normalise_edges, _condition_key, _combine_stats,
+    _MCAccumulator, _HistogramAccumulator,
 )
 
 
@@ -819,3 +820,189 @@ class TestCombineStats:
         b = _mcresult(n_samples=10)
         stats = _combine_stats(a, b)
         assert stats['checkpoint'].structures is b.checkpoint.structures
+
+
+# ═══════════════════════════════════════════════════════════════
+# _MCAccumulator
+# ═══════════════════════════════════════════════════════════════
+class TestMCAccumulator:
+    def _make(self, n_walkers=2):
+        observables = {'energy': lambda s: s, 'n_Au': lambda s: 3}
+        expansion = {'energy': None, 'n_Au': None}
+        chain_keys = ['energy', 'n_Au']
+        temps = np.array([300.0])
+        dmus = np.array([0.0])
+        return _MCAccumulator(observables, expansion, chain_keys,
+                              temps, dmus, n_walkers)
+
+    def test_init_creates_empty_chains(self):
+        acc = self._make()
+        key = (300.0, 0.0)
+        assert key in acc.chains
+        assert list(acc.chains[key].keys()) == ['energy', 'n_Au']
+        assert len(acc.chains[key]['energy']) == 2
+        assert acc.chains[key]['energy'][0] == []
+
+    def test_record_appends_values(self):
+        acc = self._make()
+        acc.record(0, 0, 0, 1.5, None)
+        acc.record(0, 0, 1, 2.0, None)
+        key = (300.0, 0.0)
+        assert acc.chains[key]['energy'][0] == [1.5]
+        assert acc.chains[key]['energy'][1] == [2.0]
+        assert acc.chains[key]['n_Au'][0] == [3]
+
+    def test_record_with_expansion(self):
+        observables = {'vec': lambda s: {'x': 1, 'y': 2}}
+        expansion = {'vec': ['x', 'y']}
+        chain_keys = ['x', 'y']
+        temps = np.array([300.0])
+        dmus = np.array([0.0])
+        acc = _MCAccumulator(observables, expansion, chain_keys,
+                             temps, dmus, 1)
+        acc.record(0, 0, 0, 0.0, None)
+        key = (300.0, 0.0)
+        assert acc.chains[key]['x'][0] == [1]
+        assert acc.chains[key]['y'][0] == [2]
+
+    def test_build_returns_mcresult(self):
+        acc = self._make()
+        acc.record(0, 0, 0, 1.0, None)
+        result = acc.build(
+            acceptance_rates=np.array([[[0.5, 0.5]]]),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=1,
+        )
+        assert isinstance(result, MCResult)
+        assert result.n_steps == 1
+
+
+# ═══════════════════════════════════════════════════════════════
+# _HistogramAccumulator
+# ═══════════════════════════════════════════════════════════════
+class TestHistogramAccumulator:
+    def _make(self, n_walkers=1):
+        observables = {'energy': lambda s: s}
+        expansion = {'energy': None}
+        chain_keys = ['energy']
+        temps = np.array([300.0])
+        dmus = np.array([0.0])
+        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        return _HistogramAccumulator(
+            observables, expansion, chain_keys,
+            temps, dmus, n_walkers, edges, transformers={})
+
+    def test_init_creates_zero_counts(self):
+        acc = self._make()
+        key = (300.0, 0.0)
+        assert key in acc.counts
+        assert acc.counts[key]['energy'][0].shape == (10,)
+        np.testing.assert_array_equal(acc.counts[key]['energy'][0], 0)
+
+    def test_record_bins_value(self):
+        acc = self._make()
+        # Value 5.5 → bin index 5 (edges: 0,1,2,...,10)
+        acc.record(0, 0, 0, 5.5, None)
+        key = (300.0, 0.0)
+        assert acc.counts[key]['energy'][0][5] == 1
+        assert acc.counts[key]['energy'][0].sum() == 1
+
+    def test_record_clips_out_of_range(self):
+        acc = self._make()
+        acc.record(0, 0, 0, -5.0, None)  # below range → bin 0
+        acc.record(0, 0, 0, 15.0, None)  # above range → last bin
+        key = (300.0, 0.0)
+        assert acc.counts[key]['energy'][0][0] == 1
+        assert acc.counts[key]['energy'][0][-1] == 1
+
+    def test_record_with_transformer(self):
+        observables = {'energy': lambda s: s}
+        expansion = {'energy': None}
+        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        # Transformer doubles the value
+        def doubler(val, state):
+            return val * 2, state
+        acc = _HistogramAccumulator(
+            observables, expansion, ['energy'],
+            np.array([300.0]), np.array([0.0]), 1,
+            edges, transformers={'energy': doubler})
+        acc.record(0, 0, 0, 2.0, None)  # doubled → 4.0 → bin 4
+        key = (300.0, 0.0)
+        assert acc.counts[key]['energy'][0][4] == 1
+
+    def test_build_returns_histogram_result(self):
+        acc = self._make()
+        acc.record(0, 0, 0, 5.0, None)
+        result = acc.build(
+            acceptance_rates=np.array([[[0.5]]]),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=1),
+            n_steps=1,
+        )
+        assert isinstance(result, HistogramResult)
+
+
+# ═══════════════════════════════════════════════════════════════
+# HistogramResult extended tests
+# ═══════════════════════════════════════════════════════════════
+def _hist_result(n_walkers=2, n_bins=10):
+    """Build a minimal HistogramResult for testing."""
+    key = (300.0, 0.0)
+    edges = {key: {'energy': np.linspace(0, 10, n_bins + 1)}}
+    counts = {key: {'energy': [np.ones(n_bins, dtype=np.int64)
+                                for _ in range(n_walkers)]}}
+    return HistogramResult(
+        counts=counts,
+        edges=edges,
+        acceptance_rates=np.array([[[0.5] * n_walkers]]),
+        replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+        checkpoint=_checkpoint(n_walkers=n_walkers),
+        n_steps=100,
+    )
+
+
+class TestHistogramResultExtended:
+    def test_get_specific_walker(self):
+        hr = _hist_result(n_walkers=2, n_bins=5)
+        centers, cnt = hr.get('energy', walker=0)
+        assert centers.shape == (5,)
+        assert cnt.shape == (5,)
+        np.testing.assert_array_equal(cnt, 1)
+
+    def test_get_sums_walkers(self):
+        hr = _hist_result(n_walkers=3, n_bins=5)
+        _, cnt = hr.get('energy')
+        np.testing.assert_array_equal(cnt, 3)
+
+    def test_mean_and_std(self):
+        hr = _hist_result(n_bins=10)
+        mu = hr.mean('energy')
+        sd = hr.std('energy')
+        assert np.isfinite(mu)
+        assert sd > 0
+
+    def test_summary_returns_string(self):
+        hr = _hist_result()
+        s = hr.summary()
+        assert 'Histogram' in s
+        assert 'energy' in s
+
+    def test_combine_sums_counts(self):
+        a = _hist_result(n_walkers=1, n_bins=5)
+        b = _hist_result(n_walkers=1, n_bins=5)
+        c = a.combine(b)
+        key = (300.0, 0.0)
+        np.testing.assert_array_equal(c.counts[key]['energy'][0], 2)
+        assert c.n_steps == 200
+
+    def test_drop_removes_observable(self):
+        hr = _hist_result()
+        dropped = hr.drop('energy')
+        assert 'energy' not in dropped.observable_names
+
+    def test_repr(self):
+        hr = _hist_result(n_bins=20)
+        r = repr(hr)
+        assert 'HistogramResult' in r
+        assert '20' in r
