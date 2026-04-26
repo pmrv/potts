@@ -1421,7 +1421,18 @@ class EnsembleMC(ABC):
                 t, d, w = futures[fut]
                 _apply(t, d, w, *fut.result())
 
-        t_accepts = t_attempts = dmu_accepts = dmu_attempts = 0
+        return self._replica_exchange(
+            n_temps, n_dmus, n_walkers,
+            betas, delta_mus, structures, energies, rng_swap,
+        )
+
+    def _replica_exchange(self, n_temps, n_dmus, n_walkers,
+                          betas, delta_mus, structures, energies, rng_swap):
+        """Attempt replica swaps along T and Δμ ladders.
+
+        Returns ``(t_acc, t_att, dmu_acc, dmu_att)``.
+        """
+        t_accepts = t_attempts = 0
         if n_temps > 1:
             for d in range(n_dmus):
                 for t in range(n_temps - 1):
@@ -1433,6 +1444,7 @@ class EnsembleMC(ABC):
                             rng_swap,
                         ):
                             t_accepts += 1
+        dmu_accepts = dmu_attempts = 0
         if n_dmus > 1:
             for t in range(n_temps):
                 for d in range(n_dmus - 1):
