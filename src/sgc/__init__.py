@@ -274,6 +274,17 @@ class MCResult:
         return np.array([a[:min_len] for a in arrays])
 
     # ── tabular export ────────────────────────────────────────
+    @staticmethod
+    def _filter_condition_keys(keys, T=None, dmu=None):
+        """Filter condition keys by temperature and/or Δμ."""
+        if T is not None:
+            ts = {float(T)} if isinstance(T, (int, float, np.floating)) else {float(x) for x in T}
+            keys = [k for k in keys if k[0] in ts]
+        if dmu is not None:
+            ds = {float(dmu)} if isinstance(dmu, (int, float, np.floating)) else {float(x) for x in dmu}
+            keys = [k for k in keys if k[1] in ds]
+        return keys
+
     def table(
         self,
         names: Optional[Sequence[str]] = None,
@@ -308,14 +319,7 @@ class MCResult:
         else:
             names = [n for n in names if n in self.observable_names]
 
-        # Build list of condition keys to iterate over.
-        keys = list(self.chains.keys())
-        if T is not None:
-            ts = {float(T)} if isinstance(T, (int, float, np.floating)) else {float(x) for x in T}
-            keys = [k for k in keys if k[0] in ts]
-        if dmu is not None:
-            ds = {float(dmu)} if isinstance(dmu, (int, float, np.floating)) else {float(x) for x in dmu}
-            keys = [k for k in keys if k[1] in ds]
+        keys = self._filter_condition_keys(list(self.chains.keys()), T, dmu)
 
         if not keys:
             return pd.DataFrame(columns=['temperature', 'delta_mu', 'walker', 'step'] + names)
