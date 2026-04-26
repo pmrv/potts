@@ -31,18 +31,22 @@ def _checkpoint(n_temps=1, n_dmus=1, n_walkers=2):
     return Checkpoint(cond, structs)
 
 
+def _flat_chains(obs_dict, n_walkers=2):
+    """Build flat chains {name: ndarray(1,1,nW,nS)} from {name: [[w0], [w1]]}."""
+    result = {}
+    for name, walker_lists in obs_dict.items():
+        arr = np.array(walker_lists)  # (nW, nS)
+        result[name] = arr[np.newaxis, np.newaxis]  # (1, 1, nW, nS)
+    return result
+
+
 def _mcresult(n_temps=1, n_dmus=1, n_walkers=2, n_samples=20, seed=0):
     """Synthetic MCResult with random energy chains."""
     rng = np.random.default_rng(seed)
-    cond = _conditions(n_temps, n_dmus)
-    chains = {}
-    for t in range(n_temps):
-        for d in range(n_dmus):
-            key = (float(cond.temperatures[t]), float(cond.delta_mus[d]))
-            chains[key] = {
-                'energy': [list(rng.normal(size=n_samples)) for _ in range(n_walkers)],
-                'n_Au':   [list(rng.integers(0, 10, size=n_samples)) for _ in range(n_walkers)],
-            }
+    chains = {
+        'energy': rng.normal(size=(n_temps, n_dmus, n_walkers, n_samples)),
+        'n_Au':   rng.integers(0, 10, size=(n_temps, n_dmus, n_walkers, n_samples)).astype(float),
+    }
     return MCResult(
         chains=chains,
         acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
@@ -115,9 +119,7 @@ class TestMCResult:
         dmu = r.conditions.delta_mus[1]
         E = r.get('energy', T=T, dmu=dmu)
         # verify we got the right condition's data
-        key = (float(T), float(dmu))
-        expect = np.concatenate([np.asarray(r.chains[key]['energy'][w])
-                                 for w in range(r.n_walkers)])
+        expect = r.chains['energy'][1, 1].reshape(-1)
         np.testing.assert_array_equal(E, expect)
 
     def test_combine(self):
@@ -132,11 +134,11 @@ class TestMCResult:
         a = _mcresult(n_samples=10, seed=0)
         b = _mcresult(n_samples=10, seed=1)
         c = a.combine(b)
-        key = next(iter(a.chains))
-        # per-walker chains are concatenated
+        # per-walker chains are concatenated along step axis
         for w in range(2):
-            expect = a.chains[key]['energy'][w] + b.chains[key]['energy'][w]
-            np.testing.assert_array_equal(c.chains[key]['energy'][w], expect)
+            expect = np.concatenate([a.chains['energy'][0, 0, w],
+                                     b.chains['energy'][0, 0, w]])
+            np.testing.assert_array_equal(c.chains['energy'][0, 0, w], expect)
 
     def test_combine_averages_acceptance(self):
         a = _mcresult(n_samples=10)
@@ -161,9 +163,7 @@ class TestMCResult:
         assert r2.n_steps == r.n_steps
         assert r2.observable_names == r.observable_names
         np.testing.assert_array_equal(r2.acceptance_rates, r.acceptance_rates)
-        key = next(iter(r.chains))
-        np.testing.assert_array_equal(r2.chains[key]['energy'][0],
-                                      r.chains[key]['energy'][0])
+        np.testing.assert_array_equal(r2.chains['energy'], r.chains['energy'])
 
     def test_auto_thin(self):
         r = _mcresult(n_walkers=2, n_samples=100)
@@ -440,31 +440,42 @@ class TestGetAutoThin:
 # MCResult.table
 # ═══════════════════════════════════════════════════════════════
 
-class TestFilterConditionKeys:
+class TestFilterConditionIndices:
     def test_no_filter(self):
-        keys = [(300.0, 0.0), (600.0, 0.1)]
-        assert MCResult._filter_condition_keys(keys) == keys
+        r = _mcresult(n_temps=2, n_dmus=2)
+        pairs = r._filter_condition_indices()
+        assert pairs == [(0, 0), (0, 1), (1, 0), (1, 1)]
 
     def test_filter_T_scalar(self):
-        keys = [(300.0, 0.0), (600.0, 0.0)]
-        assert MCResult._filter_condition_keys(keys, T=300.0) == [(300.0, 0.0)]
+        r = _mcresult(n_temps=2, n_dmus=1)
+        T0 = float(r.conditions.temperatures[0])
+        pairs = r._filter_condition_indices(T=T0)
+        assert pairs == [(0, 0)]
 
     def test_filter_T_list(self):
-        keys = [(300.0, 0.0), (600.0, 0.0), (900.0, 0.0)]
-        assert MCResult._filter_condition_keys(keys, T=[300.0, 900.0]) == [
-            (300.0, 0.0), (900.0, 0.0)]
+        r = _mcresult(n_temps=3, n_dmus=1)
+        T0 = float(r.conditions.temperatures[0])
+        T2 = float(r.conditions.temperatures[2])
+        pairs = r._filter_condition_indices(T=[T0, T2])
+        assert pairs == [(0, 0), (2, 0)]
 
     def test_filter_dmu(self):
-        keys = [(300.0, -0.1), (300.0, 0.1)]
-        assert MCResult._filter_condition_keys(keys, dmu=0.1) == [(300.0, 0.1)]
+        r = _mcresult(n_temps=1, n_dmus=2)
+        dmu1 = float(r.conditions.delta_mus[1])
+        pairs = r._filter_condition_indices(dmu=dmu1)
+        assert pairs == [(0, 1)]
 
     def test_filter_both(self):
-        keys = [(300.0, -0.1), (300.0, 0.1), (600.0, -0.1), (600.0, 0.1)]
-        assert MCResult._filter_condition_keys(keys, T=300.0, dmu=0.1) == [(300.0, 0.1)]
+        r = _mcresult(n_temps=2, n_dmus=2)
+        T1 = float(r.conditions.temperatures[1])
+        dmu0 = float(r.conditions.delta_mus[0])
+        pairs = r._filter_condition_indices(T=T1, dmu=dmu0)
+        assert pairs == [(1, 0)]
 
     def test_filter_no_match(self):
-        keys = [(300.0, 0.0)]
-        assert MCResult._filter_condition_keys(keys, T=999.0) == []
+        r = _mcresult(n_temps=1, n_dmus=1)
+        pairs = r._filter_condition_indices(T=999.0)
+        assert pairs == []
 
 
 class TestTable:
@@ -522,12 +533,10 @@ class TestTable:
 class TestDiagnosticEdges:
     def test_gelman_rubin_constant_chains(self):
         # All walkers return same constant → W=0 → inf
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
-        chains = {key: {
+        chains = _flat_chains({
             'energy': [[5.0] * 20, [5.0] * 20],
             'n_Au': [[3] * 20, [3] * 20],
-        }}
+        })
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -566,11 +575,7 @@ class TestBinAdvanced:
 
     def test_bin_constant_observable(self):
         # zero ptp → auto_edges uses val ± 0.5
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
-        chains = {key: {
-            'energy': [[1.0] * 10, [1.0] * 10],
-        }}
+        chains = _flat_chains({'energy': [[1.0] * 10, [1.0] * 10]})
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -585,14 +590,11 @@ class TestBinAdvanced:
 
     def test_bin_multidim_observable(self):
         # chain with array values → expands to _0, _1, ...
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
         rng = np.random.default_rng(42)
-        chains = {key: {
-            'energy': [list(rng.normal(size=20)) for _ in range(2)],
-            'vec': [[list(rng.normal(size=3)) for _ in range(20)]
-                    for _ in range(2)],
-        }}
+        chains = {
+            'energy': rng.normal(size=(1, 1, 2, 20)),
+            'vec': rng.normal(size=(1, 1, 2, 20, 3)),
+        }
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -725,14 +727,11 @@ class TestConditionKey:
 class TestTableEdges:
     def test_table_multidim_observable(self):
         # chain with array values → table wraps them in object column
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
         rng = np.random.default_rng(7)
-        chains = {key: {
-            'energy': [list(rng.normal(size=10)) for _ in range(2)],
-            'vec': [[list(rng.normal(size=3)) for _ in range(10)]
-                    for _ in range(2)],
-        }}
+        chains = {
+            'energy': rng.normal(size=(1, 1, 2, 10)),
+            'vec': rng.normal(size=(1, 1, 2, 10, 3)),
+        }
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -747,12 +746,10 @@ class TestTableEdges:
 
 class TestDiagnosticEdges2:
     def test_gelman_rubin_empty_chains(self):
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
-        chains = {key: {
-            'energy': [[], []],
-            'n_Au': [[], []],
-        }}
+        chains = {
+            'energy': np.zeros((1, 1, 2, 0)),
+            'n_Au': np.zeros((1, 1, 2, 0)),
+        }
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -775,13 +772,10 @@ class TestDiagnosticEdges2:
 class TestBinEdgeCases:
     def test_bin_empty_walker_chains(self):
         # One observable has empty chains → bin skips it
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
-        chains = {key: {
-            'energy': [list(np.random.default_rng(0).normal(size=10))
-                       for _ in range(2)],
-            'empty': [[] for _ in range(2)],
-        }}
+        chains = {
+            'energy': np.random.default_rng(0).normal(size=(1, 1, 2, 10)),
+            'empty': np.zeros((1, 1, 2, 0)),
+        }
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -798,14 +792,11 @@ class TestBinEdgeCases:
 
     def test_bin_per_expanded_component_edges(self):
         # Provide edges for individual expanded components (vec_0, vec_1)
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
         rng = np.random.default_rng(42)
-        chains = {key: {
-            'energy': [list(rng.normal(size=15)) for _ in range(2)],
-            'vec': [[list(rng.normal(size=2)) for _ in range(15)]
-                    for _ in range(2)],
-        }}
+        chains = {
+            'energy': rng.normal(size=(1, 1, 2, 15)),
+            'vec': rng.normal(size=(1, 1, 2, 15, 2)),
+        }
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -828,12 +819,10 @@ class TestSummaryDiagnostics:
     def test_summary_catches_autocorr_failure(self):
         # With only 1 sample, autocorrelation will fail internally
         # but summary() should still return without error
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
-        chains = {key: {
+        chains = _flat_chains({
             'energy': [[1.0], [2.0]],
-            'n_Au': [[3], [4]],
-        }}
+            'n_Au': [[3.0], [4.0]],
+        })
         r = MCResult(
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -879,20 +868,19 @@ class TestMCAccumulator:
 
     def test_init_creates_empty_chains(self):
         acc = self._make()
-        key = (300.0, 0.0)
-        assert key in acc.chains
-        assert list(acc.chains[key].keys()) == ['energy', 'n_Au']
-        assert len(acc.chains[key]['energy']) == 2
-        assert acc.chains[key]['energy'][0] == []
+        assert 'energy' in acc._data
+        assert 'n_Au' in acc._data
+        # _data[name] has shape [nT][nD][nW] = [1][1][2]
+        assert len(acc._data['energy'][0][0]) == 2
+        assert acc._data['energy'][0][0][0] == []
 
     def test_record_appends_values(self):
         acc = self._make()
         acc.record(0, 0, 0, 1.5, None)
         acc.record(0, 0, 1, 2.0, None)
-        key = (300.0, 0.0)
-        assert acc.chains[key]['energy'][0] == [1.5]
-        assert acc.chains[key]['energy'][1] == [2.0]
-        assert acc.chains[key]['n_Au'][0] == [3]
+        assert acc._data['energy'][0][0][0] == [1.5]
+        assert acc._data['energy'][0][0][1] == [2.0]
+        assert acc._data['n_Au'][0][0][0] == [3]
 
     def test_record_with_expansion(self):
         observables = {'vec': lambda s: {'x': 1, 'y': 2}}
@@ -903,13 +891,13 @@ class TestMCAccumulator:
         acc = _MCAccumulator(observables, expansion, chain_keys,
                              temps, dmus, 1)
         acc.record(0, 0, 0, 0.0, None)
-        key = (300.0, 0.0)
-        assert acc.chains[key]['x'][0] == [1]
-        assert acc.chains[key]['y'][0] == [2]
+        assert acc._data['x'][0][0][0] == [1]
+        assert acc._data['y'][0][0][0] == [2]
 
     def test_build_returns_mcresult(self):
         acc = self._make()
         acc.record(0, 0, 0, 1.0, None)
+        acc.record(0, 0, 1, 2.0, None)
         result = acc.build(
             acceptance_rates=np.array([[[0.5, 0.5]]]),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
