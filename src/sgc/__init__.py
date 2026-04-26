@@ -540,8 +540,23 @@ class MCResult:
             per-component binning.
         """
         tr = transformers or {}
+        chain_shapes, comp_map = self._bin_probe_shapes()
+        edges = self._bin_build_edges(bins, chain_shapes, comp_map)
+        counts, transformer_states = self._bin_fill(
+            edges, comp_map, chain_shapes, tr)
+        return HistogramResult(
+            counts=counts,
+            edges=edges,
+            acceptance_rates=self.acceptance_rates,
+            replica_swap_rates=self.replica_swap_rates,
+            checkpoint=self.checkpoint,
+            n_steps=self.n_steps,
+            transformers=tr,
+            transformer_states=transformer_states,
+        )
 
-        # ── probe value shape per observable ──────────────────
+    def _bin_probe_shapes(self):
+        """Discover the value shape of each observable chain."""
         chain_shapes: Dict[str, tuple] = {}
         for k in self.observable_names:
             shape = ()
@@ -555,29 +570,30 @@ class MCResult:
                 break
             chain_shapes[k] = shape
 
-        # ── build expanded-key map: obs → [(exp_key, flat_idx)] ─
         def _component_keys(k, shape):
             if shape == ():
                 return [(k, None)]
             return [(f'{k}_{i}', i) for i in range(int(np.prod(shape)))]
 
-        comp_map = {k: _component_keys(k, chain_shapes[k]) for k in self.observable_names}
+        comp_map = {k: _component_keys(k, chain_shapes[k])
+                    for k in self.observable_names}
+        return chain_shapes, comp_map
 
-        # ── build per-condition edges ─────────────────────────
-        def _auto_edges(vals: np.ndarray, n_bins: int) -> np.ndarray:
-            lo, hi = float(vals.min()), float(vals.max())
-            ptp = hi - lo
-            if ptp == 0:
-                lo, hi = lo - 0.5, hi + 0.5
-            else:
-                lo -= 0.05 * ptp
-                hi += 0.05 * ptp
-            return np.linspace(lo, hi, n_bins + 1)
+    @staticmethod
+    def _auto_edges(vals: np.ndarray, n_bins: int) -> np.ndarray:
+        """Compute bin edges with 5% padding (or ±0.5 for constant data)."""
+        lo, hi = float(vals.min()), float(vals.max())
+        ptp = hi - lo
+        if ptp == 0:
+            lo, hi = lo - 0.5, hi + 0.5
+        else:
+            lo -= 0.05 * ptp
+            hi += 0.05 * ptp
+        return np.linspace(lo, hi, n_bins + 1)
 
-        # edges[(T,dmu)][obs_key] → ndarray of bin edges
+    def _bin_build_edges(self, bins, chain_shapes, comp_map):
+        """Resolve bin edges for every (condition, observable) pair."""
         edges: Dict[Tuple[float, float], Dict[str, np.ndarray]] = {}
-
-        # Detect whether bins is per-condition or per-name
         _per_condition = (isinstance(bins, dict)
                           and bins
                           and isinstance(next(iter(bins)), tuple))
@@ -597,13 +613,15 @@ class MCResult:
                         continue
                     stacked = np.concatenate(segs, axis=0)
                     if chain_shapes[k] == ():
-                        cond_edges[k] = _auto_edges(stacked, n_bins)
+                        cond_edges[k] = self._auto_edges(stacked, n_bins)
                     else:
                         flat = stacked.reshape(len(stacked), -1)
                         for exp_k, i in comps:
-                            cond_edges[exp_k] = _auto_edges(flat[:, i], n_bins)
+                            cond_edges[exp_k] = self._auto_edges(
+                                flat[:, i], n_bins)
             elif _per_condition:
-                cond_edges = {k: np.asarray(v) for k, v in bins[cond_key].items()}
+                cond_edges = {k: np.asarray(v)
+                              for k, v in bins[cond_key].items()}
             else:
                 for k, comps in comp_map.items():
                     if k in bins:
@@ -613,11 +631,14 @@ class MCResult:
                     else:
                         for exp_k, _ in comps:
                             if exp_k in bins:
-                                cond_edges[exp_k] = _normalise_edges(bins[exp_k])
+                                cond_edges[exp_k] = _normalise_edges(
+                                    bins[exp_k])
 
             edges[cond_key] = cond_edges
+        return edges
 
-        # ── initialise counts ─────────────────────────────────
+    def _bin_fill(self, edges, comp_map, chain_shapes, tr):
+        """Populate histogram counts from chain samples."""
         counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
             key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
                           for _ in range(self.n_walkers)]
@@ -625,7 +646,6 @@ class MCResult:
             for key in self.chains
         }
 
-        # ── binning loop (per condition) ──────────────────────
         transformer_states: Dict[Tuple[float, float], Dict[str, Any]] = {}
         for cond_key, obs_dict in self.chains.items():
             cond_edges = edges[cond_key]
@@ -670,17 +690,7 @@ class MCResult:
                     cond_tr_states[exp_k] = state
 
             transformer_states[cond_key] = cond_tr_states
-
-        return HistogramResult(
-            counts=counts,
-            edges=edges,
-            acceptance_rates=self.acceptance_rates,
-            replica_swap_rates=self.replica_swap_rates,
-            checkpoint=self.checkpoint,
-            n_steps=self.n_steps,
-            transformers=tr,
-            transformer_states=transformer_states,
-        )
+        return counts, transformer_states
 
     def __setstate__(self, state: dict) -> None:
         for k, v in state.items():
