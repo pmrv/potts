@@ -1303,14 +1303,20 @@ class EnsembleMC(ABC):
             energy = new.get_potential_energy()
         return new, energy, Counter(new.symbols)
 
+    @staticmethod
+    def _copy_with_calc(struct):
+        """Deep-copy a structure, keeping the calculator reference."""
+        new = struct.copy()
+        new.calc = struct.calc
+        return new
+
     def _propose_pair_swap(self, struct, rng):
         """Kawasaki pair-swap: exchange two unlike atoms.
 
         Returns ``(new_struct, energy_after, counts_after)`` or ``None``
         when all atoms are the same species.
         """
-        new      = struct.copy()
-        new.calc = struct.calc
+        new = self._copy_with_calc(struct)
         atom_i = rng.integers(len(new))
         opposite_species_indices = np.flatnonzero(
             new.numbers != new.numbers[atom_i])
@@ -1325,8 +1331,7 @@ class EnsembleMC(ABC):
     def _propose_transmutation(self, struct, rng):
         """SGC transmutation: flip one atom's identity."""
         elements = self.elements
-        new      = struct.copy()
-        new.calc = struct.calc
+        new = self._copy_with_calc(struct)
         atom_i   = rng.integers(len(new))
         old_sym  = str(new.symbols[atom_i])
         new_sym  = elements[1] if old_sym == elements[0] else elements[0]
