@@ -347,6 +347,18 @@ class TestRunWalker:
         assert n_acc == 0
         assert e == 0.0  # unchanged
 
+    def test_none_proposal_skipped(self):
+        struct = _FakeStruct(self.SYMBOLS)
+        rng = np.random.default_rng(0)
+        # Proposal that always returns None (invalid move)
+        none_proposal = lambda struct, rng: None
+        s, e, r, n_prop, n_acc = _run_walker(
+            struct, 0.0, 1.0, 0.0, rng, 10,
+            [none_proposal], self._log_accept)
+        assert n_prop == 0
+        assert n_acc == 0
+        assert e == 0.0
+
     def test_returns_correct_tuple(self):
         struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(42)
@@ -379,6 +391,14 @@ class TestAutocorr:
         x = np.random.default_rng(2).normal(size=50)
         tau = _integrated_autocorr(x)
         assert isinstance(tau, float) and np.isfinite(tau)
+
+    def test_window_never_closes(self):
+        # With a very large c, the window condition M >= c*tau[M]
+        # never fires, triggering the taus[-1] fallback
+        rng = np.random.default_rng(3)
+        x = np.cumsum(rng.normal(size=20))
+        tau = _integrated_autocorr(x, c=1e6)
+        assert isinstance(tau, float)
 
 
 # ═══════════════════════════════════════════════════════════════
