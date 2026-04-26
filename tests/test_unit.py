@@ -1055,3 +1055,62 @@ class TestHistogramResultExtended:
         r = repr(hr)
         assert 'HistogramResult' in r
         assert '20' in r
+
+
+# ═══════════════════════════════════════════════════════════════
+# __setstate__ migration (old pickle format)
+# ═══════════════════════════════════════════════════════════════
+class TestSetstateMigration:
+    def test_old_nested_dict_format_migrates(self):
+        """Pickles using old {(T,dmu): {name: [[samples]]}} format migrate."""
+        cp = _checkpoint(n_temps=1, n_dmus=1, n_walkers=2)
+        T = float(cp.conditions.temperatures[0])
+        dmu = float(cp.conditions.delta_mus[0])
+        # Build old-format chains: {(T, dmu): {name: [walker_list]}}
+        old_chains = {
+            (T, dmu): {
+                'energy': [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            }
+        }
+        state = {
+            'chains': old_chains,
+            'checkpoint': cp,
+            'acceptance_rates': np.array([[[0.5, 0.5]]]),
+            'replica_swap_rates': {'T': 0.0, 'dmu': 0.0},
+            'n_steps': 3,
+        }
+        result = MCResult.__new__(MCResult)
+        result.__setstate__(state)
+        assert 'energy' in result.chains
+        assert result.chains['energy'].shape == (1, 1, 2, 3)
+        np.testing.assert_array_equal(result.chains['energy'][0, 0, 0], [1, 2, 3])
+        np.testing.assert_array_equal(result.chains['energy'][0, 0, 1], [4, 5, 6])
+
+    def test_new_format_passes_through(self):
+        """New-format pickles don't trigger migration."""
+        r = _mcresult(n_samples=5)
+        data = pickle.dumps(r)
+        r2 = pickle.loads(data)
+        assert isinstance(r2.chains['energy'], np.ndarray)
+        assert r2.chains['energy'].shape == r.chains['energy'].shape
+
+
+# ═══════════════════════════════════════════════════════════════
+# Gelman-Rubin with multi-dimensional observables
+# ═══════════════════════════════════════════════════════════════
+class TestGelmanRubinMultiDim:
+    def test_multidim_observable_flattens(self):
+        """gelman_rubin reshapes >2D observables to (nW, nS*...)."""
+        rng = np.random.default_rng(42)
+        # Shape: (1T, 1D, 2W, 10S, 3) — e.g. a 3-component vector observable
+        chains = {
+            'vec': rng.normal(size=(1, 1, 2, 10, 3)),
+        }
+        cp = _checkpoint(n_temps=1, n_dmus=1, n_walkers=2)
+        r = MCResult(chains=chains, checkpoint=cp,
+                     acceptance_rates=np.array([[[0.5, 0.5]]]),
+                     replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+                     n_steps=10)
+        rhat = r.gelman_rubin('vec')
+        assert np.isfinite(rhat)
+        assert rhat > 0
