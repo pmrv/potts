@@ -143,10 +143,7 @@ def _run_epochs(sampler, first_result, epochs, bins, n_steps, outdir, stem,
 
 # ── fleche cache setup ────────────────────────────────────
 
-_DEFAULT_CACHE_DIR = os.path.join(
-    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')),
-    'sgc', 'fleche',
-)
+_DEFAULT_CACHE_DIR = os.path.join('.sgc', 'cache')
 
 def _sgc_cache(cache_dir: str) -> fl.caches.BaseCache:
     """Build a persistent fleche cache rooted under *cache_dir*."""
