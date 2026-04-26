@@ -490,21 +490,7 @@ class MCResult:
             }
             for key, obs_dict in self.chains.items()
         }
-        ow, nw = self.n_steps, other.n_steps
-        total = ow + nw
-        return MCResult(
-            chains=combined_chains,
-            acceptance_rates=(
-                self.acceptance_rates * ow + other.acceptance_rates * nw
-            ) / total,
-            replica_swap_rates={
-                k: (self.replica_swap_rates[k] * ow
-                    + other.replica_swap_rates[k] * nw) / total
-                for k in self.replica_swap_rates
-            },
-            checkpoint=Checkpoint(self.conditions, other.checkpoint.structures),
-            n_steps=total,
-        )
+        return MCResult(chains=combined_chains, **_combine_stats(self, other))
 
     def drop(self, name: str) -> 'MCResult':
         """Return a new MCResult without observable *name*."""
@@ -874,23 +860,12 @@ class HistogramResult:
             }
             for key, obs_dict in self.counts.items()
         }
-        ow, nw = self.n_steps, other.n_steps
-        total = ow + nw
         return HistogramResult(
             counts=combined,
-            edges=self.edges,  # edges must match
-            acceptance_rates=(
-                self.acceptance_rates * ow + other.acceptance_rates * nw
-            ) / total,
-            replica_swap_rates={
-                k: (self.replica_swap_rates[k] * ow
-                    + other.replica_swap_rates[k] * nw) / total
-                for k in self.replica_swap_rates
-            },
-            checkpoint=Checkpoint(self.conditions, other.checkpoint.structures),
-            n_steps=total,
+            edges=self.edges,
             transformers=other.transformers,
             transformer_states=other.transformer_states,
+            **_combine_stats(self, other),
         )
 
     def drop(self, name: str) -> 'HistogramResult':
@@ -2002,6 +1977,28 @@ def _condition_key(keys, T, dmu) -> Tuple[float, float]:
         T   = T   if T   is not None else first[0]
         dmu = dmu if dmu is not None else first[1]
     return (float(T), float(dmu))
+
+
+def _combine_stats(self_result, other_result) -> dict:
+    """Weighted-average acceptance rates and swap rates for combine()."""
+    ow, nw = self_result.n_steps, other_result.n_steps
+    total = ow + nw
+    return dict(
+        acceptance_rates=(
+            self_result.acceptance_rates * ow
+            + other_result.acceptance_rates * nw
+        ) / total,
+        replica_swap_rates={
+            k: (self_result.replica_swap_rates[k] * ow
+                + other_result.replica_swap_rates[k] * nw) / total
+            for k in self_result.replica_swap_rates
+        },
+        checkpoint=Checkpoint(
+            self_result.conditions,
+            other_result.checkpoint.structures,
+        ),
+        n_steps=total,
+    )
 
 
 def _normalise_edges(spec) -> np.ndarray:
