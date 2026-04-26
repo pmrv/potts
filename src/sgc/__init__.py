@@ -1253,28 +1253,21 @@ class EnsembleMC(ABC):
         All walkers at the same grid point share the same hint; each gets its
         own RNG for shuffling.
         """
-        flat_structs:   List[Any]   = []
-        flat_energies:  List[float] = []
+        structures = []
+        energies   = np.empty((n_temps, n_dmus, n_walkers))
         for t in range(n_temps):
+            temp_structs = []
             for d in range(n_dmus):
+                dmu_structs = []
                 for w in range(n_walkers):
                     init = (initial_structures[t][d][w]
                             if initial_structures is not None else None)
                     struct, energy = self._init_walker(
                         rngs[t][d][w], init, elements, comp_grid[t][d])
-                    flat_structs.append(struct)
-                    flat_energies.append(energy)
-
-        structures = [
-            [
-                [flat_structs[t * n_dmus * n_walkers + d * n_walkers + w]
-                 for w in range(n_walkers)]
-                for d in range(n_dmus)
-            ]
-            for t in range(n_temps)
-        ]
-        energies = np.array(flat_energies, dtype=float).reshape(
-            n_temps, n_dmus, n_walkers)
+                    dmu_structs.append(struct)
+                    energies[t, d, w] = energy
+                temp_structs.append(dmu_structs)
+            structures.append(temp_structs)
         return structures, energies
 
     # ── shared continuations ───────────────────────────────────
@@ -1333,12 +1326,31 @@ class EnsembleMC(ABC):
             accumulator_factory=hist_factory,
         )
 
+    # ── histogram helper ────────────────────────────────────────
+    @staticmethod
+    def _histogram_factory(bin_spec, transformers=None):
+        """Build a ``_HistogramAccumulator`` factory from a bin specification."""
+        edges           = {k: _normalise_edges(v) for k, v in bin_spec.items()}
+        transformer_map = transformers or {}
+        return lambda obs, exp, keys, temps, dmus, nw: \
+            _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
+                                  edges, transformer_map)
+
     # ── MC primitives ─────────────────────────────────────────
+    def _evaluate_proposal(self, new):
+        """Energy (+ optional relaxation) and counts for a mutated structure."""
+        energy = new.get_potential_energy()
+        if self.minimize is not None:
+            new    = _minimize_structure(
+                new, self.minimize, self.min_fmax, self.min_steps)
+            energy = new.get_potential_energy()
+        return new, energy, Counter(new.symbols)
+
     def _propose_pair_swap(self, struct, rng):
-        """Kawasaki pair-swap on a copy of *struct*.
+        """Kawasaki pair-swap: exchange two unlike atoms.
 
         Returns ``(new_struct, energy_after, counts_after)`` or ``None``
-        when all atoms are the same species (no valid move).
+        when all atoms are the same species.
         """
         new      = struct.copy()
         new.calc = struct.calc
@@ -1351,18 +1363,10 @@ class EnsembleMC(ABC):
         sym_i, sym_j = str(new.symbols[atom_i]), str(new.symbols[atom_j])
         new.symbols[atom_i] = sym_j
         new.symbols[atom_j] = sym_i
-        energy = new.get_potential_energy()
-        if self.minimize is not None:
-            new    = _minimize_structure(
-                new, self.minimize, self.min_fmax, self.min_steps)
-            energy = new.get_potential_energy()
-        return new, energy, Counter(new.symbols)
+        return self._evaluate_proposal(new)
 
     def _propose_transmutation(self, struct, rng):
-        """SGC transmutation on a copy of *struct*: flip one atom's identity.
-
-        Returns ``(new_struct, energy_after, counts_after)``.
-        """
+        """SGC transmutation: flip one atom's identity."""
         elements = self.elements
         new      = struct.copy()
         new.calc = struct.calc
@@ -1370,12 +1374,7 @@ class EnsembleMC(ABC):
         old_sym  = str(new.symbols[atom_i])
         new_sym  = elements[1] if old_sym == elements[0] else elements[0]
         new.symbols[atom_i] = new_sym
-        energy = new.get_potential_energy()
-        if self.minimize is not None:
-            new    = _minimize_structure(
-                new, self.minimize, self.min_fmax, self.min_steps)
-            energy = new.get_potential_energy()
-        return new, energy, Counter(new.symbols)
+        return self._evaluate_proposal(new)
 
     def _compute_log_accept(self, energy_before, energy_after,
                             counts_before, counts_after, beta, dmu):
@@ -1631,7 +1630,7 @@ class EnsembleMC(ABC):
             structures=final_structures,
         )
 
-        result = accumulator.build(
+        return accumulator.build(
             acceptance_rates=acceptance_rates,
             replica_swap_rates={
                 'T':   t_accepts / t_attempts if t_attempts > 0 else 0.0,
@@ -1640,8 +1639,6 @@ class EnsembleMC(ABC):
             checkpoint=checkpoint,
             n_steps=n_steps,
         )
-        print(result.summary())
-        return result
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1728,13 +1725,8 @@ class SGCMC(EnsembleMC):
         progress: bool = True,
     ) -> 'HistogramResult':
         """Run SGC-MC and accumulate samples into histograms in-flight."""
-        temps           = np.atleast_1d(np.asarray(temperatures, dtype=float))
-        dmus            = np.atleast_1d(np.asarray(delta_mu,     dtype=float))
-        edges           = {k: _normalise_edges(v) for k, v in bin_spec.items()}
-        transformer_map = transformers or {}
-        hist_factory    = lambda obs, exp, keys, nt, nd, nw: \
-            _HistogramAccumulator(obs, exp, keys, nt, nd, nw,
-                                  edges, transformer_map)
+        temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
+        dmus  = np.atleast_1d(np.asarray(delta_mu,     dtype=float))
         return self._execute(
             temps=temps,
             delta_mus=dmus,
@@ -1742,7 +1734,7 @@ class SGCMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
-            accumulator_factory=hist_factory,
+            accumulator_factory=self._histogram_factory(bin_spec, transformers),
         )
 
 
@@ -1808,12 +1800,7 @@ class CanonicalMC(EnsembleMC):
         progress: bool = True,
     ) -> 'HistogramResult':
         """Run canonical MC and accumulate samples into histograms in-flight."""
-        temps           = np.atleast_1d(np.asarray(temperatures, dtype=float))
-        edges           = {k: _normalise_edges(v) for k, v in bin_spec.items()}
-        transformer_map = transformers or {}
-        hist_factory    = lambda obs, exp, keys, nt, nd, nw: \
-            _HistogramAccumulator(obs, exp, keys, nt, nd, nw,
-                                  edges, transformer_map)
+        temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         return self._execute(
             temps=temps,
             delta_mus=np.zeros(1),
@@ -1821,7 +1808,7 @@ class CanonicalMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
-            accumulator_factory=hist_factory,
+            accumulator_factory=self._histogram_factory(bin_spec, transformers),
         )
 
 
@@ -2059,12 +2046,10 @@ def _minimize_structure(atoms, mode, fmax=0.01, steps=100):
 
     if mode == 'full':
         work.set_constraint()
-        ecf = FrechetCellFilter(work, exp_cell_factor=1)
-        CellAwareBFGS(ecf, logfile=None).run(fmax=fmax, steps=steps)
     elif mode == 'volume':
         work.set_constraint(FixAtoms(indices=range(len(work))))
-        ecf = FrechetCellFilter(work, exp_cell_factor=1)
-        CellAwareBFGS(ecf, logfile=None).run(fmax=fmax, steps=steps)
     else:
         raise ValueError(f"Unknown minimize mode: {mode!r}")
+    ecf = FrechetCellFilter(work, exp_cell_factor=1)
+    CellAwareBFGS(ecf, logfile=None).run(fmax=fmax, steps=steps)
     return work
