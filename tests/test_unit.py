@@ -7,6 +7,7 @@ from collections import Counter
 from sgc import (
     MCResult, HistogramResult, Conditions, Checkpoint,
     _run_walker, _integrated_autocorr,
+    _normalise_edges, _condition_key, _combine_stats,
 )
 
 
@@ -373,3 +374,428 @@ class TestAutocorr:
             x[i] = 0.9 * x[i - 1] + rng.normal()
         tau = _integrated_autocorr(x)
         assert tau > 5  # should be ~19, just check it's large
+
+    def test_short_series_returns_float(self):
+        x = np.random.default_rng(2).normal(size=50)
+        tau = _integrated_autocorr(x)
+        assert isinstance(tau, float) and np.isfinite(tau)
+
+
+# ═══════════════════════════════════════════════════════════════
+# MCResult.get — auto_thin edge cases
+# ═══════════════════════════════════════════════════════════════
+
+class TestGetAutoThin:
+    def test_auto_thin_specific_walker(self):
+        r = _mcresult(n_walkers=3, n_samples=100)
+        E_raw = r.get('energy', walker=1)
+        E_thin = r.get('energy', walker=1, auto_thin=True)
+        assert len(E_thin) <= len(E_raw)
+
+    def test_auto_thin_flat_false(self):
+        r = _mcresult(n_walkers=3, n_samples=100)
+        E = r.get('energy', auto_thin=True, flat=False)
+        assert E.ndim == 2
+        assert E.shape[0] == 3
+        assert E.shape[1] <= 100
+
+
+# ═══════════════════════════════════════════════════════════════
+# MCResult.table
+# ═══════════════════════════════════════════════════════════════
+
+class TestTable:
+    def test_table_default_names(self):
+        r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
+        df = r.table()
+        assert 'energy' in df.columns
+        assert 'n_Au' in df.columns
+        assert 'temperature' in df.columns
+        assert 'delta_mu' in df.columns
+        assert 'walker' in df.columns
+        assert 'step' in df.columns
+
+    def test_table_filter_temperature(self):
+        r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
+        T0 = r.conditions.temperatures[0]
+        df = r.table(['energy'], T=T0)
+        assert all(df['temperature'] == T0)
+
+    def test_table_filter_dmu(self):
+        r = _mcresult(n_temps=1, n_dmus=3, n_walkers=2, n_samples=10)
+        dmu0 = r.conditions.delta_mus[0]
+        df = r.table(['energy'], dmu=dmu0)
+        assert all(np.isclose(df['delta_mu'], dmu0))
+
+    def test_table_filter_both(self):
+        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=2, n_samples=10)
+        T1 = r.conditions.temperatures[1]
+        dmu1 = r.conditions.delta_mus[1]
+        df = r.table(['energy'], T=T1, dmu=dmu1)
+        assert all(df['temperature'] == T1)
+        assert all(np.isclose(df['delta_mu'], dmu1))
+
+    def test_table_no_auto_thin(self):
+        r = _mcresult(n_walkers=2, n_samples=10)
+        df = r.table(['energy'], auto_thin=False)
+        assert len(df) == 2 * 10
+
+    def test_table_empty_when_bad_filter(self):
+        r = _mcresult()
+        df = r.table(['energy'], T=99999.0)
+        assert len(df) == 0
+
+    def test_table_multiple_temperatures(self):
+        r = _mcresult(n_temps=3, n_walkers=2, n_samples=10)
+        ts = r.conditions.temperatures[:2].tolist()
+        df = r.table(['energy'], T=ts)
+        assert set(df['temperature'].unique()) == set(ts)
+
+
+# ═══════════════════════════════════════════════════════════════
+# Diagnostic edge cases
+# ═══════════════════════════════════════════════════════════════
+
+class TestDiagnosticEdges:
+    def test_gelman_rubin_constant_chains(self):
+        # All walkers return same constant → W=0 → inf
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        chains = {key: {
+            'energy': [[5.0] * 20, [5.0] * 20],
+            'n_Au': [[3] * 20, [3] * 20],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=20,
+        )
+        assert r.gelman_rubin('energy') == np.inf
+
+    def test_summary_with_tempering(self):
+        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=2, n_samples=50)
+        s = r.summary()
+        assert 'swap' in s.lower()
+
+    def test_summary_single_walker(self):
+        # summary should work even if gelman_rubin fails
+        r = _mcresult(n_walkers=1, n_samples=50)
+        s = r.summary()
+        assert 'Steps' in s
+
+
+# ═══════════════════════════════════════════════════════════════
+# MCResult.bin — transformer, multi-dim, edge cases
+# ═══════════════════════════════════════════════════════════════
+
+class TestBinAdvanced:
+    def test_bin_with_transformer(self):
+        r = _mcresult(n_samples=30)
+        # transformer that doubles value
+        def double(val, state):
+            return val * 2, state
+        h = r.bin(10, transformers={'energy': double})
+        key = next(iter(h.counts))
+        total = sum(c.sum() for c in h.counts[key]['energy'])
+        assert total == 2 * 30
+
+    def test_bin_constant_observable(self):
+        # zero ptp → auto_edges uses val ± 0.5
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        chains = {key: {
+            'energy': [[1.0] * 10, [1.0] * 10],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=10,
+        )
+        h = r.bin(5)
+        key = next(iter(h.counts))
+        total = sum(c.sum() for c in h.counts[key]['energy'])
+        assert total == 20  # 2 walkers × 10 samples
+
+    def test_bin_multidim_observable(self):
+        # chain with array values → expands to _0, _1, ...
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        rng = np.random.default_rng(42)
+        chains = {key: {
+            'energy': [list(rng.normal(size=20)) for _ in range(2)],
+            'vec': [[list(rng.normal(size=3)) for _ in range(20)]
+                    for _ in range(2)],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=20,
+        )
+        h = r.bin(8)
+        key = next(iter(h.counts))
+        # vec should expand to vec_0, vec_1, vec_2
+        assert 'vec_0' in h.observable_names
+        assert 'vec_1' in h.observable_names
+        assert 'vec_2' in h.observable_names
+
+    def test_bin_per_component_explicit_edges(self):
+        # provide explicit edges via {name: edges} dict
+        r = _mcresult(n_samples=30)
+        edges = {'energy': np.linspace(-5, 5, 11),
+                 'n_Au': np.linspace(-1, 11, 13)}
+        h = r.bin(edges)
+        key = next(iter(h.edges))
+        assert len(h.edges[key]['energy']) == 11
+        assert len(h.edges[key]['n_Au']) == 13
+
+    def test_bin_normalise_edges_dict_spec(self):
+        r = _mcresult(n_samples=30)
+        spec = {'energy': {'n_bins': 10, 'range': (-3, 3)}}
+        h = r.bin(spec)
+        key = next(iter(h.edges))
+        assert len(h.edges[key]['energy']) == 11
+        np.testing.assert_allclose(h.edges[key]['energy'][0], -3)
+        np.testing.assert_allclose(h.edges[key]['energy'][-1], 3)
+
+
+# ═══════════════════════════════════════════════════════════════
+# HistogramResult — additional edge cases
+# ═══════════════════════════════════════════════════════════════
+
+class TestHistogramResultEdges:
+    def test_get_unknown_raises(self):
+        h = _mcresult(n_samples=30).bin(10)
+        with pytest.raises(KeyError, match='bogus'):
+            h.get('bogus')
+
+    def test_pickle_round_trip(self):
+        h = _mcresult(n_temps=2, n_samples=30).bin(10)
+        h2 = pickle.loads(pickle.dumps(h))
+        assert h2.n_steps == h.n_steps
+        assert h2.observable_names == h.observable_names
+        key = next(iter(h.counts))
+        np.testing.assert_array_equal(h2.counts[key]['energy'][0],
+                                      h.counts[key]['energy'][0])
+
+    def test_mean_std_empty(self):
+        # Histogram with all zero counts
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        edges = np.linspace(0, 1, 11)
+        counts = {key: {'energy': [np.zeros(10, dtype=np.int64)]}}
+        edge_dict = {key: {'energy': edges}}
+        h = HistogramResult(
+            counts=counts,
+            edges=edge_dict,
+            acceptance_rates=np.zeros((1, 1, 1)),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=1),
+            n_steps=0,
+        )
+        assert np.isnan(h.mean('energy'))
+        assert np.isnan(h.std('energy'))
+
+
+# ═══════════════════════════════════════════════════════════════
+# _normalise_edges
+# ═══════════════════════════════════════════════════════════════
+
+class TestNormaliseEdges:
+    def test_ndarray_passthrough(self):
+        e = np.linspace(0, 1, 11)
+        assert _normalise_edges(e) is e
+
+    def test_list_to_array(self):
+        e = _normalise_edges([0, 1, 2, 3])
+        assert isinstance(e, np.ndarray)
+        assert e.dtype == float
+
+    def test_dict_with_edges(self):
+        e = _normalise_edges({'edges': [0, 1, 2]})
+        np.testing.assert_array_equal(e, [0, 1, 2])
+
+    def test_dict_with_n_bins_and_range(self):
+        e = _normalise_edges({'n_bins': 5, 'range': (0, 10)})
+        assert len(e) == 6
+        np.testing.assert_allclose(e[0], 0)
+        np.testing.assert_allclose(e[-1], 10)
+
+
+# ═══════════════════════════════════════════════════════════════
+# _condition_key
+# ═══════════════════════════════════════════════════════════════
+
+class TestConditionKey:
+    def test_both_provided(self):
+        keys = {(300.0, 0.1): None, (600.0, 0.2): None}
+        assert _condition_key(keys, 600.0, 0.2) == (600.0, 0.2)
+
+    def test_defaults_from_first(self):
+        keys = {(300.0, 0.1): None, (600.0, 0.2): None}
+        assert _condition_key(keys, None, None) == (300.0, 0.1)
+
+    def test_partial_default_T(self):
+        keys = {(300.0, 0.1): None}
+        assert _condition_key(keys, None, 0.5) == (300.0, 0.5)
+
+    def test_partial_default_dmu(self):
+        keys = {(300.0, 0.1): None}
+        assert _condition_key(keys, 800.0, None) == (800.0, 0.1)
+
+    def test_coerces_to_float(self):
+        keys = {(300.0, 0.1): None}
+        result = _condition_key(keys, 300, 0)
+        assert isinstance(result[0], float)
+        assert isinstance(result[1], float)
+
+
+# ═══════════════════════════════════════════════════════════════
+# _combine_stats
+# ═══════════════════════════════════════════════════════════════
+
+class TestTableEdges:
+    def test_table_multidim_observable(self):
+        # chain with array values → table wraps them in object column
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        rng = np.random.default_rng(7)
+        chains = {key: {
+            'energy': [list(rng.normal(size=10)) for _ in range(2)],
+            'vec': [[list(rng.normal(size=3)) for _ in range(10)]
+                    for _ in range(2)],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=10,
+        )
+        df = r.table(['energy', 'vec'], auto_thin=False)
+        assert 'vec' in df.columns
+        assert len(df) == 20  # 2 walkers × 10 samples
+
+
+class TestDiagnosticEdges2:
+    def test_gelman_rubin_empty_chains(self):
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        chains = {key: {
+            'energy': [[], []],
+            'n_Au': [[], []],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=0,
+        )
+        with pytest.raises(ValueError, match="No production"):
+            r.gelman_rubin('energy')
+
+    def test_summary_diagnostics_in_output(self):
+        # With enough walkers and samples, summary includes R-hat, tau, N_eff
+        r = _mcresult(n_walkers=3, n_samples=100)
+        s = r.summary()
+        assert 'R̂' in s
+        assert 'τ' in s
+        assert 'N_eff' in s
+
+
+class TestBinEdgeCases:
+    def test_bin_empty_walker_chains(self):
+        # One observable has empty chains → bin skips it
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        chains = {key: {
+            'energy': [list(np.random.default_rng(0).normal(size=10))
+                       for _ in range(2)],
+            'empty': [[] for _ in range(2)],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=10,
+        )
+        h = r.bin(5)
+        key = next(iter(h.counts))
+        assert 'energy' in h.counts[key]
+        # empty chain has no edges → not in histogram
+        assert 'empty' not in h.counts[key]
+
+
+    def test_bin_per_expanded_component_edges(self):
+        # Provide edges for individual expanded components (vec_0, vec_1)
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        rng = np.random.default_rng(42)
+        chains = {key: {
+            'energy': [list(rng.normal(size=15)) for _ in range(2)],
+            'vec': [[list(rng.normal(size=2)) for _ in range(15)]
+                    for _ in range(2)],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=15,
+        )
+        edges = {
+            'energy': np.linspace(-5, 5, 11),
+            'vec_0': np.linspace(-5, 5, 9),
+            'vec_1': np.linspace(-5, 5, 7),
+        }
+        h = r.bin(edges)
+        hk = next(iter(h.edges))
+        assert len(h.edges[hk]['vec_0']) == 9
+        assert len(h.edges[hk]['vec_1']) == 7
+
+
+class TestSummaryDiagnostics:
+    def test_summary_catches_autocorr_failure(self):
+        # With only 1 sample, autocorrelation will fail internally
+        # but summary() should still return without error
+        cond = _conditions()
+        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        chains = {key: {
+            'energy': [[1.0], [2.0]],
+            'n_Au': [[3], [4]],
+        }}
+        r = MCResult(
+            chains=chains,
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=_checkpoint(n_walkers=2),
+            n_steps=1,
+        )
+        s = r.summary()
+        assert 'Steps' in s
+        # With 1 sample gelman-rubin and autocorr may or may not appear
+        # but it must not crash
+
+
+class TestCombineStats:
+    def test_weighted_average(self):
+        a = _mcresult(n_samples=10)
+        b = _mcresult(n_samples=30)
+        stats = _combine_stats(a, b)
+        assert stats['n_steps'] == 40
+        # 10/40 * 0.5 + 30/40 * 0.5 = 0.5
+        np.testing.assert_allclose(stats['acceptance_rates'], 0.5)
+        assert stats['replica_swap_rates']['T'] == pytest.approx(0.6)
+
+    def test_checkpoint_uses_other_structures(self):
+        a = _mcresult(n_samples=10)
+        b = _mcresult(n_samples=10)
+        stats = _combine_stats(a, b)
+        assert stats['checkpoint'].structures is b.checkpoint.structures

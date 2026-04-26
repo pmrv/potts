@@ -596,8 +596,6 @@ class MCResult:
                     if not segs:
                         continue
                     stacked = np.concatenate(segs, axis=0)
-                    if stacked.dtype.kind not in ('f', 'i', 'u'):
-                        continue
                     if chain_shapes[k] == ():
                         cond_edges[k] = _auto_edges(stacked, n_bins)
                     else:
