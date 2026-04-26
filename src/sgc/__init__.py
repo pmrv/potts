@@ -212,11 +212,7 @@ class MCResult:
 
     # ── data access ───────────────────────────────────────────
     def _condition_key(self, T, dmu) -> Tuple[float, float]:
-        if T is None or dmu is None:
-            first = next(iter(self.chains))
-            T   = T   if T   is not None else first[0]
-            dmu = dmu if dmu is not None else first[1]
-        return (float(T), float(dmu))
+        return _condition_key(self.chains, T, dmu)
 
     def get(
         self,
@@ -774,11 +770,7 @@ class HistogramResult:
         return self.checkpoint.n_walkers
 
     def _condition_key(self, T, dmu) -> Tuple[float, float]:
-        if T is None or dmu is None:
-            first = next(iter(self.counts))
-            T   = T   if T   is not None else first[0]
-            dmu = dmu if dmu is not None else first[1]
-        return (float(T), float(dmu))
+        return _condition_key(self.counts, T, dmu)
 
     # ── data access ───────────────────────────────────────
     def get(
@@ -2001,6 +1993,15 @@ def _default_observables(elements: np.ndarray, calc=None) -> Dict[str, Callable]
 
     return obs
 
+
+
+def _condition_key(keys, T, dmu) -> Tuple[float, float]:
+    """Resolve (T, dmu) with None-defaulting to the first condition key."""
+    if T is None or dmu is None:
+        first = next(iter(keys))
+        T   = T   if T   is not None else first[0]
+        dmu = dmu if dmu is not None else first[1]
+    return (float(T), float(dmu))
 
 
 def _normalise_edges(spec) -> np.ndarray:
