@@ -93,7 +93,8 @@ import pandas as pd
 from abc import ABC, abstractmethod
 from collections import Counter
 from concurrent.futures import as_completed
-from dataclasses import dataclass, field
+import attrs
+from attrs import define, frozen, field, Factory
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import fleche as fl
@@ -110,7 +111,16 @@ kB = Boltzmann / eV
 # ═══════════════════════════════════════════════════════════════
 # Conditions — thermodynamic grid
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False)
+def _attrs_digest(self):
+    """Generic __digest__ for attrs classes used by fleche caching."""
+    from fleche.digest import digest
+    return digest({a.name: getattr(self, a.name)
+                   for a in attrs.fields(type(self))})
+
+def _as_float_array(val):
+    return np.asarray(val, dtype=float)
+
+@frozen(eq=False)
 class Conditions:
     """Thermodynamic grid recorded alongside an MC result.
 
@@ -125,20 +135,12 @@ class Conditions:
     elements      : 1-D array of two element symbols, e.g. ``['Au', 'Pt']``.
     """
 
-    temperatures:  np.ndarray
-    delta_mus:     np.ndarray
-    compositions:  np.ndarray
-    elements:      np.ndarray
+    temperatures:  np.ndarray = field(converter=_as_float_array)
+    delta_mus:     np.ndarray = field(converter=_as_float_array)
+    compositions:  np.ndarray = field(converter=_as_float_array)
+    elements:      np.ndarray = field(converter=np.asarray)
 
-    def __post_init__(self):
-        object.__setattr__(self, 'temperatures',
-                           np.asarray(self.temperatures, dtype=float))
-        object.__setattr__(self, 'delta_mus',
-                           np.asarray(self.delta_mus,    dtype=float))
-        object.__setattr__(self, 'compositions',
-                           np.asarray(self.compositions, dtype=float))
-        object.__setattr__(self, 'elements',
-                           np.asarray(self.elements))
+    __digest__ = _attrs_digest
 
     @property
     def n_temps(self) -> int:
@@ -152,7 +154,7 @@ class Conditions:
 # ═══════════════════════════════════════════════════════════════
 # Checkpoint — resumable walker state
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False, repr=False)
+@frozen(eq=False, repr=False)
 class Checkpoint:
     """Everything needed to warm-start a run.
 
@@ -164,6 +166,8 @@ class Checkpoint:
 
     conditions: Conditions
     structures: List[List[List[Any]]]
+
+    __digest__ = _attrs_digest
 
     @property
     def n_walkers(self) -> int:
@@ -181,7 +185,7 @@ class Checkpoint:
 # ═══════════════════════════════════════════════════════════════
 # SnoopResult — Δμ landscape reconnaissance
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True)
+@frozen
 class SnoopResult:
     """Structured output of :func:`snoop`.
 
@@ -209,6 +213,8 @@ class SnoopResult:
     temperature:  float
     elements:     tuple
 
+    __digest__ = _attrs_digest
+
     def __getitem__(self, key):
         """Dict-like access for backward compatibility."""
         return getattr(self, key)
@@ -220,7 +226,7 @@ class SnoopResult:
 # ═══════════════════════════════════════════════════════════════
 # MCResult
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False, repr=False)
+@frozen(eq=False, repr=False)
 class MCResult:
     """
     Immutable container returned by :meth:`EnsembleSGCMC.run`.
@@ -235,6 +241,8 @@ class MCResult:
     replica_swap_rates: Dict[str, float]    # {'T': rate, 'dmu': rate}
     checkpoint: Checkpoint
     n_steps: int
+
+    __digest__ = _attrs_digest
 
     # ── derived properties ────────────────────────────────────
     @property
@@ -733,7 +741,15 @@ class MCResult:
                 transformer_states[cond_key] = cond_tr_states
         return counts, transformer_states
 
-    def __setstate__(self, state: dict) -> None:
+    def __getstate__(self):
+        return {a.name: getattr(self, a.name)
+                for a in attrs.fields(type(self))}
+
+    def __setstate__(self, state) -> None:
+        # attrs may pass a tuple or dict depending on protocol
+        if isinstance(state, tuple):
+            names = [a.name for a in attrs.fields(type(self))]
+            state = dict(zip(names, state))
         # Migrate old nested-dict format to flat {name: ndarray} format.
         chains = state.get('chains', {})
         if chains and isinstance(next(iter(chains)), tuple):
@@ -771,7 +787,7 @@ class MCResult:
 # ═══════════════════════════════════════════════════════════════
 # HistogramResult
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False, repr=False)
+@frozen(eq=False, repr=False)
 class HistogramResult:
     """
     Memory-efficient MC result that accumulates samples into fixed bins.
@@ -805,10 +821,12 @@ class HistogramResult:
     checkpoint:         Checkpoint
     n_steps:            int
 
+    __digest__ = _attrs_digest
+
     # Stateful transformers applied before binning.
     # Signature: (value, state) -> (transformed_value, new_state)
-    transformers:       Dict[str, Callable]                          = field(default_factory=dict)
-    transformer_states: Dict[Tuple[float, float], Dict[str, Any]]   = field(default_factory=dict)
+    transformers:       Dict[str, Callable]                          = Factory(dict)
+    transformer_states: Dict[Tuple[float, float], Dict[str, Any]]   = Factory(dict)
 
     # ── derived ───────────────────────────────────────────
     @property
@@ -969,7 +987,7 @@ class HistogramResult:
 # ═══════════════════════════════════════════════════════════════
 # Accumulators
 # ═══════════════════════════════════════════════════════════════
-@dataclass
+@define
 class _MCAccumulator:
     observables: dict
     expansion:   dict
@@ -979,7 +997,7 @@ class _MCAccumulator:
     n_w:         int
     _data:       dict = field(init=False)
 
-    def __post_init__(self):
+    def __attrs_post_init__(self):
         nT, nD, nW = len(self.temps), len(self.delta_mus), self.n_w
         self._data = {
             k: [[[[] for _ in range(nW)] for _ in range(nD)]
@@ -1002,7 +1020,7 @@ class _MCAccumulator:
         return MCResult(chains=chains, **kwargs)
 
 
-@dataclass
+@define
 class _HistogramAccumulator:
     observables:    dict
     expansion:      dict
@@ -1012,11 +1030,11 @@ class _HistogramAccumulator:
     n_w:            int
     edges:          dict
     transformers:   dict
-    initial_states: dict            = field(default_factory=dict)
+    initial_states: dict            = Factory(dict)
     counts:         dict            = field(init=False)
     transformer_states: dict        = field(init=False)
 
-    def __post_init__(self):
+    def __attrs_post_init__(self):
         self.counts = {}
         self.transformer_states = {}
         for T in self.temps:
@@ -1146,7 +1164,23 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps,
 # ═══════════════════════════════════════════════════════════════
 # EnsembleMC — base sampler (plumbing only)
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False, repr=False)
+def _copy_atoms(base):
+    """Defensive copy of an ASE Atoms, preserving the calculator."""
+    s = base.copy()
+    s.calc = base.calc
+    return s
+
+def _normalise_observables(obs):
+    """Coerce str/list/dict/None into the stored form."""
+    if isinstance(obs, str):
+        return [obs]
+    if isinstance(obs, list):
+        return list(obs)
+    if obs is not None:
+        return dict(obs)
+    return obs
+
+@frozen(eq=False, repr=False)
 class EnsembleMC(ABC):
     """
     Immutable base sampler: algorithmic parameters and execution plumbing.
@@ -1180,37 +1214,23 @@ class EnsembleMC(ABC):
         Fixed seed for reproducibility.
     """
 
-    base: Any
-    elements: Sequence = ('Au', 'Pt')
+    base: Any = field(converter=_copy_atoms)
+    elements: Sequence = field(default=('Au', 'Pt'), converter=np.asarray)
     burn_in: int = 0
     thin: int = 1
     n_walkers: int = 4
-    observables: Optional[Dict[str, Callable] | List[str] | str] = None
+    observables: Optional[Dict[str, Callable] | List[str] | str] = field(
+        default=None, converter=_normalise_observables)
     minimize: Optional[str] = None
     min_fmax: float = 0.01
     min_steps: int = 100
     seed: Optional[int] = None
     n_workers: int = 1
 
-    def __post_init__(self):
-        s = self.base.copy()
-        s.calc = self.base.calc
-        object.__setattr__(self, 'base', s)
-        object.__setattr__(self, 'elements', np.asarray(self.elements))
-
-        obs = self.observables
-        if isinstance(obs, str):
-            object.__setattr__(self, 'observables', [obs])
-        elif isinstance(obs, list):
-            object.__setattr__(self, 'observables', list(obs))
-        elif obs is not None:
-            object.__setattr__(self, 'observables', dict(obs))
-
     def __digest__(self):
-        import dataclasses
         from fleche.digest import digest
         return digest({f.name: getattr(self, f.name)
-                       for f in dataclasses.fields(self)
+                       for f in attrs.fields(type(self))
                        if f.name != 'n_workers'})
 
     # ── abstract interface ─────────────────────────────────────
@@ -1720,7 +1740,7 @@ class EnsembleMC(ABC):
 # ═══════════════════════════════════════════════════════════════
 # SGCMC — semi-grand canonical sampler
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False)
+@frozen(eq=False)
 class SGCMC(EnsembleMC):
     """
     Semi-grand canonical MC (fixed N, T, Δμ).
@@ -1818,7 +1838,7 @@ class SGCMC(EnsembleMC):
 # ═══════════════════════════════════════════════════════════════
 # CanonicalMC — canonical sampler
 # ═══════════════════════════════════════════════════════════════
-@dataclass(frozen=True, eq=False)
+@frozen(eq=False)
 class CanonicalMC(EnsembleMC):
     """
     Canonical MC (fixed N, V, T, composition).
