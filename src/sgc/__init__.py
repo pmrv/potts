@@ -34,26 +34,26 @@ Design
 
       {
           'energy':      <cached MC energy>,
-          'counts':      Counter(symbols) -> n_Au, n_Pt, ...
+          'counts':      Counter(symbols) -> n_A, n_B, ...
           'volume':      cell volume,
           'descriptors': calc.get_descriptors (when supported by calc),
       }
 
 Usage
 -----
-    sampler = SGCMC(base, elements=('Au', 'Pt'), burn_in=500, thin=5)
+    sampler = SGCMC(base, elements=('A', 'B'), burn_in=500, thin=5)
     result  = sampler.run(temperatures=[300, 600, 1200], delta_mu=-0.1, n_steps=5000)
 
     # Canonical MC (fixed composition):
-    cmc    = CanonicalMC(base, elements=('Au', 'Pt'), burn_in=500, thin=5,
+    cmc    = CanonicalMC(base, elements=('A', 'B'), burn_in=500, thin=5,
                          composition=0.25)
     result = cmc.run(temperatures=[300, 600], n_steps=5000)
 
     E     = result.get('energy')                    # 300 K, all walkers, flat
-    n_Au  = result.get('n_Au')
+    n_A   = result.get('n_A')
     rhat  = result.gelman_rubin()
     E_ind = result.get('energy', auto_thin=True)    # thinned by tau
-    df    = result.table(['energy', 'n_Au', 'n_Pt']) # long-form DataFrame
+    df    = result.table(['energy', 'n_A', 'n_B'])  # long-form DataFrame
 """
 
 from sgc._util import (

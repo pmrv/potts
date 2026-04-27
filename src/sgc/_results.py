@@ -28,7 +28,7 @@ class Conditions:
                     Fraction of element B used to seed walkers at each
                     grid point.  ``nan`` where no hint was available
                     (e.g. SGCMC without a ``dg`` estimate).
-    elements      : 1-D array of two element symbols, e.g. ``['Au', 'Pt']``.
+    elements      : 1-D array of two element symbols, e.g. ``['A', 'B']``.
     """
 
     temperatures:  np.ndarray = field(converter=_as_float_array)

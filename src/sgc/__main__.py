@@ -176,7 +176,7 @@ def cli(ctx, cache_dir):
 @click.option('--dmu', multiple=True, type=float, default=(),
               help='Δμ values in eV.  Repeat for a ladder.  '
                    'Omit to auto-determine via snoop.')
-@click.option('--elements', default='Au,Pt', show_default=True,
+@click.option('--elements', required=True,
               help='Comma-separated element pair "A,B".')
 @click.option('--pair-swap/--no-pair-swap', default=True, show_default=True,
               help='Add Kawasaki pair-swap moves alongside transmutations.')
@@ -270,7 +270,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
               help='Temperature(s) in K.  Repeat for a ladder.')
 @click.option('--composition', required=True, type=float,
               help='B-fraction (0–1), conserved throughout.')
-@click.option('--elements', default='Au,Pt', show_default=True,
+@click.option('--elements', required=True,
               help='Comma-separated element pair "A,B".')
 @_add_options(_sampler_opts)
 def run_cmc(structure, temperatures, composition, elements,

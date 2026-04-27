@@ -153,7 +153,7 @@ class EnsembleMC(ABC):
     """
 
     base: Any = field(converter=_copy_atoms)
-    elements: Sequence = field(default=('Au', 'Pt'), converter=np.asarray)
+    elements: Sequence = field(converter=np.asarray)
     burn_in: int = 0
     thin: int = 1
     n_walkers: int = 4
