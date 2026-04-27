@@ -1315,12 +1315,33 @@ class EnsembleMC(ABC):
     # ── histogram helper ────────────────────────────────────────
     @staticmethod
     def _histogram_factory(bin_spec, transformers=None):
-        """Build a ``_HistogramAccumulator`` factory from a bin specification."""
-        edges           = {k: _normalise_edges(v) for k, v in bin_spec.items()}
+        """Build a ``_HistogramAccumulator`` factory from a bin specification.
+
+        *bin_spec* can be:
+        - ``{(T, dmu): {name: edges}}`` — per-condition edges (passed through).
+        - ``{name: edges_or_spec}`` — flat spec, replicated for all conditions.
+        """
+        _per_condition = (bin_spec
+                          and isinstance(next(iter(bin_spec)), tuple))
+        if _per_condition:
+            edges = {k: {n: _normalise_edges(e) for n, e in v.items()}
+                     for k, v in bin_spec.items()}
+        else:
+            flat = {k: _normalise_edges(v) for k, v in bin_spec.items()}
+            edges = flat  # will be expanded below
         transformer_map = transformers or {}
-        return lambda obs, exp, keys, temps, dmus, nw: \
-            _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
-                                  edges, transformer_map)
+
+        def factory(obs, exp, keys, temps, dmus, nw):
+            if _per_condition:
+                full_edges = edges
+            else:
+                full_edges = {
+                    (float(T), float(d)): dict(flat)
+                    for T in temps for d in dmus
+                }
+            return _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
+                                         full_edges, transformer_map)
+        return factory
 
     # ── MC primitives ─────────────────────────────────────────
     def _evaluate_proposal(self, new):
