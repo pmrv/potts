@@ -194,8 +194,8 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
     """Run a semi-grand canonical MC simulation.
 
     When --dmu is omitted, snoop runs first to determine the Δμ grid
-    and composition seeding (dg).  When --dmu is given explicitly,
-    snoop is skipped and dg is not set.
+    and composition seeding.  When --dmu is given explicitly,
+    snoop is skipped.
     """
     atoms = _load_structure(structure)
     atoms.calc = _load_calc(calc)
@@ -203,7 +203,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
 
     if dmu:
         delta_mus = list(dmu)
-        dg = None
+        snoop_result = None
     else:
         t_snoop = snoop_temp if snoop_temp is not None else max(temperatures)
         snoop_result = snoop(
@@ -216,8 +216,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
             min_fmax=min_fmax,
             min_steps=min_steps,
         )
-        delta_mus = snoop_result['delta_mus'].tolist()
-        dg = snoop_result['dg']
+        delta_mus = snoop_result.delta_mus.tolist()
 
     stem = _result_stem(calc, structure, list(temperatures),
                         delta_mus=delta_mus)
@@ -252,7 +251,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         min_steps=min_steps,
         seed=seed,
         pair_swap=pair_swap,
-        dg=dg,
+        snoop_result=snoop_result,
         n_workers=n_workers,
     )
     first = sampler.run(

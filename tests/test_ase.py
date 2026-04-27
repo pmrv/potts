@@ -7,10 +7,21 @@ from ase.build import bulk
 from ase.calculators.emt import EMT
 
 from sgc import (
-    SGCMC, CanonicalMC, snoop, MCResult, HistogramResult,
+    SGCMC, CanonicalMC, snoop, SnoopResult, MCResult, HistogramResult,
     _run_walker, _default_observables, _randomise_composition,
     _minimize_structure, _integrated_autocorr,
 )
+
+
+def _fake_snoop(dg=0.5):
+    """Minimal SnoopResult for tests that need composition seeding."""
+    return SnoopResult(
+        delta_mus=np.array([0.3, 0.5, 0.7]),
+        c_grid=np.array([0.25, 0.5, 0.75]),
+        dg=dg, e_A=0.0, e_B=0.5, dg_terminal=0.5,
+        dmu_dilute_A=0.3, dmu_dilute_B=0.7,
+        temperature=800.0, elements=ELEMS,
+    )
 
 
 # ── shared tiny cell ─────────────────────────────────────────
@@ -154,12 +165,13 @@ class TestSGCMCPrimitives:
         la = sgc._compute_log_accept(0.0, -0.1, c_before, c_after, beta, 0.5)
         assert isinstance(la, float)
 
-    def test_guess_composition_with_dg(self, au4):
-        sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1, dg=0.5, seed=0)
+    def test_guess_composition_with_snoop_result(self, au4):
+        sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
+                     snoop_result=_fake_snoop(dg=0.5), seed=0)
         c = sgc._guess_composition(300.0, 0.5)
         assert 0.0 < c < 1.0
 
-    def test_guess_composition_without_dg(self, au4):
+    def test_guess_composition_without_snoop_result(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1, seed=0)
         assert sgc._guess_composition(300.0, 0.5) is None
 
@@ -249,9 +261,10 @@ class TestSGCMCRun:
                          n_steps=3, progress=False)
         assert "dmu" in result.replica_swap_rates
 
-    def test_run_with_dg_seeding(self, au4):
+    def test_run_with_snoop_seeding(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7, dg=0.5)
+                     burn_in=0, thin=1, seed=7,
+                     snoop_result=_fake_snoop(dg=0.5))
         result = sgc.run(temperatures=300, delta_mu=0.5,
                          n_steps=2, progress=False)
         assert isinstance(result, MCResult)
@@ -303,18 +316,26 @@ class TestCanonicalMCRun:
 # snoop
 # ═══════════════════════════════════════════════════════════════
 class TestSnoop:
-    def test_basic(self, au4):
+    def test_returns_snoop_result(self, au4):
         result = snoop(au4, elements=ELEMS, temperature=800, n=3,
                        min_solutes=1)
-        assert "delta_mus" in result
-        assert "dg" in result
-        assert "c_grid" in result
-        assert len(result["delta_mus"]) == 3
+        assert isinstance(result, SnoopResult)
+        assert len(result.delta_mus) == 3
+        assert len(result.c_grid) == 3
+        assert result.temperature == 800.0
+        assert result.elements == ELEMS
 
     def test_returns_sensible_dg(self, au4):
         result = snoop(au4, elements=ELEMS, temperature=800, n=3,
                        min_solutes=1)
-        assert np.isfinite(result["dg"])
+        assert np.isfinite(result.dg)
+
+    def test_dict_access_backward_compat(self, au4):
+        result = snoop(au4, elements=ELEMS, temperature=800, n=3,
+                       min_solutes=1)
+        assert "dg" in result
+        assert result["dg"] == result.dg
+        assert len(result["delta_mus"]) == 3
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -450,8 +471,10 @@ class TestSnoopZeroTemp:
     def test_zero_temperature(self, au4):
         result = snoop(au4, elements=ELEMS, temperature=0, n=3,
                        min_solutes=1)
-        assert np.isfinite(result["dg"])
-        assert len(result["delta_mus"]) == 3
+        assert isinstance(result, SnoopResult)
+        assert np.isfinite(result.dg)
+        assert len(result.delta_mus) == 3
+        assert result.temperature == 0.0
 
 
 # ═══════════════════════════════════════════════════════════════

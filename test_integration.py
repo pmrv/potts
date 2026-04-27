@@ -17,10 +17,10 @@ atoms.calc = EMT()
 # ── 1. snoop ──────────────────────────────────────────────
 print("=== snoop ===")
 sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=5, min_solutes=1)
-print(f"  dg       = {sp['dg']:.4f} eV")
-print(f"  delta_mus= {sp['delta_mus']}")
-print(f"  c_grid   = {sp['c_grid']}")
-assert len(sp["delta_mus"]) == 5
+print(f"  dg       = {sp.dg:.4f} eV")
+print(f"  delta_mus= {sp.delta_mus}")
+print(f"  c_grid   = {sp.c_grid}")
+assert len(sp.delta_mus) == 5
 
 # ── 2. SGCMC run ─────────────────────────────────────────
 print("\n=== SGCMC.run ===")
@@ -32,11 +32,11 @@ sgc = SGCMC(
     thin=1,
     seed=42,
     pair_swap=True,
-    dg=sp["dg"],
+    snoop_result=sp,
 )
 result = sgc.run(
     temperatures=[600, 1200],
-    delta_mu=sp["delta_mus"][:2],
+    delta_mu=sp.delta_mus[:2],
     n_steps=20,
     progress=False,
 )

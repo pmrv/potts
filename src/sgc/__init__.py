@@ -179,6 +179,45 @@ class Checkpoint:
 
 
 # ═══════════════════════════════════════════════════════════════
+# SnoopResult — Δμ landscape reconnaissance
+# ═══════════════════════════════════════════════════════════════
+@dataclass(frozen=True)
+class SnoopResult:
+    """Structured output of :func:`snoop`.
+
+    Attributes
+    ----------
+    delta_mus    : shape-(n,) Δμ grid (eV).
+    c_grid       : corresponding predicted B-fractions.
+    dg           : fitted sigmoid midpoint Δg (eV).
+    e_A, e_B     : per-atom terminal-phase energies (eV).
+    dg_terminal  : E_B/atom − E_A/atom (eV).
+    dmu_dilute_A : dilute B-in-A swap energy (eV).
+    dmu_dilute_B : dilute A-in-B chemical potential (eV).
+    temperature  : temperature used for the fit (K).
+    elements     : (A, B) element pair.
+    """
+
+    delta_mus:    np.ndarray
+    c_grid:       np.ndarray
+    dg:           float
+    e_A:          float
+    e_B:          float
+    dg_terminal:  float
+    dmu_dilute_A: float
+    dmu_dilute_B: float
+    temperature:  float
+    elements:     tuple
+
+    def __getitem__(self, key):
+        """Dict-like access for backward compatibility."""
+        return getattr(self, key)
+
+    def __contains__(self, key):
+        return hasattr(self, key)
+
+
+# ═══════════════════════════════════════════════════════════════
 # MCResult
 # ═══════════════════════════════════════════════════════════════
 @dataclass(frozen=True, eq=False, repr=False)
@@ -1698,22 +1737,23 @@ class SGCMC(EnsembleMC):
         changes composition) and a pair swap (exchange two unlike atoms,
         preserves composition).  The pair-swap acceptance uses only the
         energy change (Δμ drops out because dn = 0).
-    dg : float or None
-        Ideal-solution sigmoid midpoint Δg (eV) returned by :func:`snoop`.
-        When set, fresh walkers are seeded at the predicted equilibrium
-        B-fraction ``c = 1 / (1 + exp[β(Δg − Δμ)])``, which can
-        significantly reduce the effective burn-in time.
+    snoop_result : SnoopResult or None
+        Output of :func:`snoop`.  When set, ``snoop_result.dg`` is used
+        to seed fresh walkers at the predicted equilibrium B-fraction
+        ``c = 1 / (1 + exp[β(Δg − Δμ)])``, which can significantly
+        reduce effective burn-in time.
         ``None`` (default) draws each atom's species uniformly at random.
     """
 
     pair_swap: bool = True
-    dg: Optional[float] = None
+    snoop_result: Optional['SnoopResult'] = None
 
     def _guess_composition(self, T: float, dmu: float) -> Optional[float]:
-        if self.dg is None:
+        if self.snoop_result is None:
             return None
+        dg = self.snoop_result.dg
         beta = 1.0 / (kB * T) if T > 0 else np.inf
-        return 1.0 / (1.0 + np.exp(beta * (self.dg - dmu)))
+        return 1.0 / (1.0 + np.exp(beta * (dg - dmu)))
 
     @property
     def _proposal_methods(self):
@@ -1897,14 +1937,11 @@ def snoop(base, elements=('Au', 'Pt'), temperature=1000.0, n=7,
 
     Returns
     -------
-    dict
-        ``delta_mus``    – shape-(n,) Δμ grid (eV)
-        ``c_grid``       – corresponding predicted compositions
-        ``dg``           – fitted sigmoid midpoint (eV)
-        ``e_A``, ``e_B`` – per-atom terminal-phase energies (eV)
-        ``dg_terminal``  – E_B/atom − E_A/atom (eV)
-        ``dmu_dilute_A`` – dilute B-in-A swap energy (eV)
-        ``dmu_dilute_B`` – dilute A-in-B chemical potential (eV)
+    SnoopResult
+        Frozen dataclass with attributes ``delta_mus``, ``c_grid``,
+        ``dg``, ``e_A``, ``e_B``, ``dg_terminal``, ``dmu_dilute_A``,
+        ``dmu_dilute_B``, ``temperature``, ``elements``.
+        Supports ``result['key']`` dict-style access for convenience.
     """
     elems = [str(e) for e in elements]
     N = len(base)
@@ -1994,16 +2031,18 @@ def snoop(base, elements=('Au', 'Pt'), temperature=1000.0, n=7,
         f"{'═' * 42}\n"
     )
 
-    return {
-        'delta_mus': delta_mus,
-        'c_grid': c_grid,
-        'dg': dg,
-        'e_A': float(e_A),
-        'e_B': float(e_B),
-        'dg_terminal': float(dg_terminal),
-        'dmu_dilute_A': float(dmu_dilute_A),
-        'dmu_dilute_B': float(dmu_dilute_B),
-    }
+    return SnoopResult(
+        delta_mus=delta_mus,
+        c_grid=c_grid,
+        dg=dg,
+        e_A=float(e_A),
+        e_B=float(e_B),
+        dg_terminal=float(dg_terminal),
+        dmu_dilute_A=float(dmu_dilute_A),
+        dmu_dilute_B=float(dmu_dilute_B),
+        temperature=temperature,
+        elements=tuple(elems),
+    )
 
 
 # ═══════════════════════════════════════════════════════════════
