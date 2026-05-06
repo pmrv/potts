@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import numpy as np
+import fleche as fl
 
 from sgc._util import kB, _minimize_structure
 from sgc._results import SnoopResult
 
 
+@fl.fleche(hash_code=True)
 def snoop(base, elements, temperature=1000.0, n=7,
           min_solutes=2,
           minimize=None, min_fmax=0.01, min_steps=100):

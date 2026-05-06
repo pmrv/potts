@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import attrs
+import fleche as fl
 from attrs import frozen, field, Factory
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -527,6 +528,7 @@ class MCResult:
             expansion=expansion,
         )
 
+    @fl.fleche(hash_code=True)
     def bin(self, bins, transformers=None) -> 'HistogramResult':
         """
         Convert this result to a :class:`HistogramResult` by binning
