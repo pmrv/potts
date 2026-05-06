@@ -487,6 +487,15 @@ class TestReplicaSwapRejection:
         # Even if all accepted, the code path is tested by the run itself
         assert 0.0 <= rate <= 1.0
 
+    def test_swap_with_zero_temperature_rejects(self, au4):
+        """Replica exchange with T=0 must not always accept."""
+        sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
+                     burn_in=0, thin=1, seed=42)
+        result = sgc.run(temperatures=[0, 600], delta_mu=0.5,
+                         n_steps=200, progress=False)
+        rate = result.replica_swap_rates["T"]
+        assert rate < 1.0, f"T=0 replica swaps always accepted (rate={rate})"
+
 
 # ═══════════════════════════════════════════════════════════════
 # _default_observables with get_descriptors

@@ -412,13 +412,22 @@ class EnsembleMC(ABC):
         energy_2 = energies[t2, d2, w]
         n_B_1    = Counter(structures[t1][d1][w].symbols)[elem_B]
         n_B_2    = Counter(structures[t2][d2][w].symbols)[elem_B]
-        log_accept = (
-            (beta_1 - beta_2) * (energy_1 - energy_2)
-            + (n_B_1 - n_B_2) * (beta_2 * dmu_2 - beta_1 * dmu_1)
-        )
-        if np.isnan(log_accept):
-            log_accept = 0.0
-        if log_accept > 0 or rng_swap.random() < np.exp(log_accept):
+        # Guard against inf*0=nan when beta is inf (T=0).
+        d_beta = beta_1 - beta_2
+        d_E    = energy_1 - energy_2
+        d_N    = n_B_1 - n_B_2
+        # beta*dmu products: 0*inf → 0
+        bdmu_1 = 0.0 if dmu_1 == 0 else beta_1 * dmu_1
+        bdmu_2 = 0.0 if dmu_2 == 0 else beta_2 * dmu_2
+        d_bdmu = bdmu_2 - bdmu_1
+        term_E = 0.0 if d_beta == 0 or d_E == 0 else d_beta * d_E
+        term_N = 0.0 if d_N == 0 or d_bdmu == 0 else d_N * d_bdmu
+        # inf + (-inf) → reject (competing infinite terms are unresolvable)
+        if np.isinf(term_E) and np.isinf(term_N) and np.sign(term_E) != np.sign(term_N):
+            return False
+        log_accept = term_E + term_N
+        if log_accept > 0 or (np.isfinite(log_accept)
+                              and rng_swap.random() < np.exp(log_accept)):
             (structures[t1][d1][w],
              structures[t2][d2][w]) = (structures[t2][d2][w],
                                        structures[t1][d1][w])
@@ -619,7 +628,8 @@ class EnsembleMC(ABC):
     ) -> 'MCResult | HistogramResult':
         elements  = self.elements
         thin      = self.thin
-        betas     = np.where(temps > 0, 1.0 / (kB * temps), np.inf)
+        with np.errstate(divide='ignore'):
+            betas = np.where(temps > 0, 1.0 / (kB * temps), np.inf)
         n_temps   = len(temps)
         n_dmus    = len(delta_mus)
         n_walkers = self.n_walkers
