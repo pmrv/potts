@@ -575,8 +575,26 @@ class MCResult:
                 edges[cond_key] = cond_edges
         return edges
 
+    @staticmethod
+    def _vectorised_bincount(values, e, n_bins):
+        """Bin a 1-D array of values into *n_bins* using pre-computed edges.
+
+        Returns an int64 counts array of length *n_bins*.  Out-of-range
+        values are clipped into the first / last bin.
+        """
+        idx = np.searchsorted(e, values, side='right') - 1
+        np.clip(idx, 0, n_bins - 1, out=idx)
+        return np.bincount(idx, minlength=n_bins).astype(np.int64)
+
     def _bin_fill(self, edges, comp_map, chain_shapes, tr):
-        """Populate histogram counts from chain samples."""
+        """Populate histogram counts from chain samples.
+
+        When no transformer is active for a chain, the entire
+        per-walker sample array is binned in one vectorised
+        ``np.searchsorted`` + ``np.bincount`` call.  The per-sample
+        Python loop is only used when a stateful transformer must be
+        applied sequentially.
+        """
         temps = self.conditions.temperatures
         dmus  = self.conditions.delta_mus
 
@@ -605,31 +623,48 @@ class MCResult:
                     state = None
                     arr = self.chains[k][t, d]    # (nW, nS, ...)
 
-                    for w in range(self.n_walkers):
-                        for s in range(arr.shape[1]):
-                            raw = arr[w, s] if is_scalar else arr[w, s]
-                            if fn is not None:
-                                v, state = fn(raw, state)
-                            else:
-                                v = raw
+                    # ── fast path: no transformer → vectorised binning ──
+                    if fn is None:
+                        for w in range(self.n_walkers):
                             if is_scalar:
                                 exp_k, _ = active[0]
                                 e = cond_edges[exp_k]
-                                idx = int(np.clip(
-                                    np.searchsorted(e, v, 'right') - 1,
-                                    0, len(e) - 2,
-                                ))
-                                counts[cond_key][exp_k][w][idx] += 1
+                                n_bins = len(e) - 1
+                                vals = arr[w].astype(float).ravel()
+                                counts[cond_key][exp_k][w] += \
+                                    self._vectorised_bincount(vals, e, n_bins)
                             else:
-                                v_flat = np.asarray(v).ravel()
+                                flat = arr[w].reshape(arr.shape[1], -1).astype(float)
                                 for exp_k, i in active:
                                     e = cond_edges[exp_k]
+                                    n_bins = len(e) - 1
+                                    counts[cond_key][exp_k][w] += \
+                                        self._vectorised_bincount(
+                                            flat[:, i], e, n_bins)
+                    # ── slow path: stateful transformer → per-sample ──
+                    else:
+                        for w in range(self.n_walkers):
+                            for s in range(arr.shape[1]):
+                                raw = arr[w, s]
+                                v, state = fn(raw, state)
+                                if is_scalar:
+                                    exp_k, _ = active[0]
+                                    e = cond_edges[exp_k]
                                     idx = int(np.clip(
-                                        np.searchsorted(e, float(v_flat[i]),
-                                                        'right') - 1,
+                                        np.searchsorted(e, v, 'right') - 1,
                                         0, len(e) - 2,
                                     ))
                                     counts[cond_key][exp_k][w][idx] += 1
+                                else:
+                                    v_flat = np.asarray(v).ravel()
+                                    for exp_k, i in active:
+                                        e = cond_edges[exp_k]
+                                        idx = int(np.clip(
+                                            np.searchsorted(e, float(v_flat[i]),
+                                                            'right') - 1,
+                                            0, len(e) - 2,
+                                        ))
+                                        counts[cond_key][exp_k][w][idx] += 1
 
                     for exp_k, _ in active:
                         cond_tr_states[exp_k] = state
