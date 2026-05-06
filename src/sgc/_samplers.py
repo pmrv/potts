@@ -795,10 +795,18 @@ class CanonicalMC(EnsembleMC):
 
     Only Kawasaki pair-swap moves are used; composition is exactly
     conserved throughout the run.
+
+    Parameters
+    ----------
+    composition : float
+        B-fraction (0-1).  All walkers start here; conserved by
+        construction (pair-swap moves only).
     """
 
+    composition: float = 0.5
+
     def _guess_composition(self, T: float, dmu: float) -> Optional[float]:
-        return None  # composition is passed via run()
+        return None  # composition is set on the instance
 
     @property
     def _proposal_methods(self):
@@ -807,7 +815,6 @@ class CanonicalMC(EnsembleMC):
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
-        composition: float = 0.5,
         n_steps: int = 5000,
         progress: bool = True,
     ) -> 'MCResult':
@@ -817,8 +824,6 @@ class CanonicalMC(EnsembleMC):
         Parameters
         ----------
         temperatures : float or sequence (K).
-        composition  : B-fraction (0-1).  All walkers start here;
-                       conserved by construction (pair-swap moves only).
         n_steps      : Production steps per walker (excluding burn-in).
         progress     : Show tqdm bar.
         """
@@ -830,24 +835,18 @@ class CanonicalMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
-            composition=composition,
+            composition=self.composition,
         )
 
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         bin_spec: dict,
-        composition: float = 0.5,
         n_steps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
     ) -> 'HistogramResult':
-        """Run canonical MC and accumulate samples into histograms in-flight.
-
-        Parameters
-        ----------
-        composition : B-fraction (0-1).
-        """
+        """Run canonical MC and accumulate samples into histograms in-flight."""
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         return self._execute(
             temps=temps,
@@ -857,5 +856,5 @@ class CanonicalMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
-            composition=composition,
+            composition=self.composition,
         )

@@ -295,9 +295,8 @@ class TestSGCMCRun:
 class TestCanonicalMCRun:
     def test_minimal_run(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7)
-        result = cmc.run(temperatures=300, composition=0.5, n_steps=3,
-                         progress=False)
+                           burn_in=0, thin=1, seed=7, composition=0.5)
+        result = cmc.run(temperatures=300, n_steps=3, progress=False)
         assert isinstance(result, MCResult)
         assert result.n_steps == 3
 
@@ -378,12 +377,11 @@ class TestHistogramRun:
 
     def test_cmc_run_histogram(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7)
-        r = cmc.run(temperatures=300, composition=0.5, n_steps=5,
-                    progress=False)
+                           burn_in=0, thin=1, seed=7, composition=0.5)
+        r = cmc.run(temperatures=300, n_steps=5, progress=False)
         bin_spec = self._bin_spec_from_result(r)
         hr = cmc.run_histogram(
-            temperatures=300, bin_spec=bin_spec, composition=0.5,
+            temperatures=300, bin_spec=bin_spec,
             n_steps=3, progress=False)
         assert isinstance(hr, HistogramResult)
 

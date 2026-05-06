@@ -47,13 +47,11 @@ class TestExecuteCache:
 
     def test_canonical_second_run_hits_cache(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=42)
+                           burn_in=0, thin=1, seed=42, composition=0.25)
         n_before = _n_cached(EnsembleMC._execute)
-        r1 = cmc.run(temperatures=300, composition=0.25,
-                      n_steps=3, progress=False)
+        r1 = cmc.run(temperatures=300, n_steps=3, progress=False)
         assert _n_cached(EnsembleMC._execute) == n_before + 1
-        r2 = cmc.run(temperatures=300, composition=0.25,
-                      n_steps=3, progress=False)
+        r2 = cmc.run(temperatures=300, n_steps=3, progress=False)
         assert _n_cached(EnsembleMC._execute) == n_before + 1
         np.testing.assert_array_equal(r1.get("energy"), r2.get("energy"))
 
