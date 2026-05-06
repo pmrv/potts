@@ -576,7 +576,8 @@ class EnsembleMC(ABC):
     def _package_result(accumulator, n_accepted, n_proposed, structures,
                         temps, delta_mus, elements, comp_grid,
                         n_temps, n_dmus, n_walkers, n_steps,
-                        t_accepts, t_attempts, dmu_accepts, dmu_attempts):
+                        t_accepts, t_attempts, dmu_accepts, dmu_attempts,
+                        expansion):
         """Bundle mutable state into a frozen result object."""
         acceptance_rates = n_accepted / np.maximum(n_proposed, 1)
         final_structures = [
@@ -605,6 +606,7 @@ class EnsembleMC(ABC):
             },
             checkpoint=checkpoint,
             n_steps=n_steps,
+            expansion=expansion,
         )
 
     @fl.fleche(hash_code=True, ignore='progress')
@@ -617,6 +619,7 @@ class EnsembleMC(ABC):
         progress: bool,
         initial_structures: Optional[List[List[List[Any]]]],
         accumulator_factory=None,
+        composition: Optional[float] = None,
     ) -> 'MCResult | HistogramResult':
         elements  = self.elements
         thin      = self.thin
@@ -631,11 +634,14 @@ class EnsembleMC(ABC):
         rngs, rng_swap = self._create_rngs(
             self.seed, n_temps, n_dmus, n_walkers)
 
-        comp_grid = [
-            [self._guess_composition(float(temps[t]), float(delta_mus[d]))
-             for d in range(n_dmus)]
-            for t in range(n_temps)
-        ]
+        if composition is not None:
+            comp_grid = [[composition] * n_dmus for _ in range(n_temps)]
+        else:
+            comp_grid = [
+                [self._guess_composition(float(temps[t]), float(delta_mus[d]))
+                 for d in range(n_dmus)]
+                for t in range(n_temps)
+            ]
         structures, energies = self._init_structures(
             n_temps, n_dmus, n_walkers, elements, rngs,
             initial_structures, comp_grid=comp_grid,
@@ -677,6 +683,7 @@ class EnsembleMC(ABC):
             temps, delta_mus, elements, comp_grid,
             n_temps, n_dmus, n_walkers, n_steps,
             t_accepts, t_attempts, dmu_accepts, dmu_attempts,
+            expansion=expansion,
         )
 
 
@@ -788,19 +795,10 @@ class CanonicalMC(EnsembleMC):
 
     Only Kawasaki pair-swap moves are used; composition is exactly
     conserved throughout the run.
-
-    Parameters
-    ----------
-    composition : float
-        Fraction of element B atoms (0-1).  Fixed for the lifetime of
-        the sampler instance; all walkers start at this composition and
-        it is conserved by construction (only pair-swap moves).
     """
 
-    composition: float = field(kw_only=True)
-
-    def _guess_composition(self, T: float, dmu: float) -> float:
-        return self.composition
+    def _guess_composition(self, T: float, dmu: float) -> Optional[float]:
+        return None  # composition is passed via run()
 
     @property
     def _proposal_methods(self):
@@ -809,6 +807,7 @@ class CanonicalMC(EnsembleMC):
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
+        composition: float = 0.5,
         n_steps: int = 5000,
         progress: bool = True,
     ) -> 'MCResult':
@@ -818,6 +817,8 @@ class CanonicalMC(EnsembleMC):
         Parameters
         ----------
         temperatures : float or sequence (K).
+        composition  : B-fraction (0-1).  All walkers start here;
+                       conserved by construction (pair-swap moves only).
         n_steps      : Production steps per walker (excluding burn-in).
         progress     : Show tqdm bar.
         """
@@ -829,17 +830,24 @@ class CanonicalMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
+            composition=composition,
         )
 
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         bin_spec: dict,
+        composition: float = 0.5,
         n_steps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
     ) -> 'HistogramResult':
-        """Run canonical MC and accumulate samples into histograms in-flight."""
+        """Run canonical MC and accumulate samples into histograms in-flight.
+
+        Parameters
+        ----------
+        composition : B-fraction (0-1).
+        """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         return self._execute(
             temps=temps,
@@ -849,4 +857,5 @@ class CanonicalMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
+            composition=composition,
         )

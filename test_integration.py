@@ -85,9 +85,9 @@ cmc = CanonicalMC(
     burn_in=5,
     thin=1,
     seed=7,
-    composition=0.25,
 )
-cmc_result = cmc.run(temperatures=[600], n_steps=20, progress=False)
+cmc_result = cmc.run(temperatures=[600], composition=0.25, n_steps=20,
+                     progress=False)
 print(cmc_result)
 E_cmc = cmc_result.get("energy")
 assert E_cmc.shape[0] > 0

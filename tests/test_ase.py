@@ -295,21 +295,17 @@ class TestSGCMCRun:
 class TestCanonicalMCRun:
     def test_minimal_run(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7, composition=0.5)
-        result = cmc.run(temperatures=300, n_steps=3, progress=False)
+                           burn_in=0, thin=1, seed=7)
+        result = cmc.run(temperatures=300, composition=0.5, n_steps=3,
+                         progress=False)
         assert isinstance(result, MCResult)
         assert result.n_steps == 3
 
     def test_proposal_methods(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           seed=0, composition=0.5)
+                           seed=0)
         # Only pair-swap
         assert len(cmc._proposal_methods) == 1
-
-    def test_guess_composition(self, au4):
-        cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           seed=0, composition=0.25)
-        assert cmc._guess_composition(300, 0.0) == 0.25
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -382,11 +378,12 @@ class TestHistogramRun:
 
     def test_cmc_run_histogram(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7, composition=0.5)
-        r = cmc.run(temperatures=300, n_steps=5, progress=False)
+                           burn_in=0, thin=1, seed=7)
+        r = cmc.run(temperatures=300, composition=0.5, n_steps=5,
+                    progress=False)
         bin_spec = self._bin_spec_from_result(r)
         hr = cmc.run_histogram(
-            temperatures=300, bin_spec=bin_spec,
+            temperatures=300, bin_spec=bin_spec, composition=0.5,
             n_steps=3, progress=False)
         assert isinstance(hr, HistogramResult)
 

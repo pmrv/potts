@@ -121,12 +121,12 @@ def bench_run_cmc(profile=False):
     atoms = _atoms()
     sampler = CanonicalMC(
         base=atoms, elements=("Au", "Cu"),
-        n_walkers=2, burn_in=50, thin=5, seed=0, composition=0.5,
+        n_walkers=2, burn_in=50, thin=5, seed=0,
     )
 
     def go():
-        return sampler.run(temperatures=[600, 1200], n_steps=200,
-                           progress=False)
+        return sampler.run(temperatures=[600, 1200], composition=0.5,
+                           n_steps=200, progress=False)
     return _timed("CanonicalMC.run (2T×2w×200)", go, profile=profile)
 
 

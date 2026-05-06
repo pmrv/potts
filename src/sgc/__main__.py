@@ -313,11 +313,11 @@ def run_cmc(structure, temperatures, composition, elements,
         min_fmax=min_fmax,
         min_steps=min_steps,
         seed=seed,
-        composition=composition,
         n_workers=n_workers,
     )
     first = sampler.run(
         temperatures=list(temperatures),
+        composition=composition,
         n_steps=n_steps,
         progress=progress,
     )
