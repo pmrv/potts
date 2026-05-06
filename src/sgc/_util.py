@@ -14,10 +14,18 @@ kB = Boltzmann / eV
 # ── attrs helpers ──────────────────────────────────────────────
 
 def _attrs_digest(self):
-    """Generic __digest__ for attrs classes used by fleche caching."""
-    from fleche.digest import digest
-    return digest({a.name: getattr(self, a.name)
-                   for a in attrs.fields(type(self))})
+    """Generic __digest__ for attrs classes used by fleche caching.
+
+    Must match fleche's DigestedFields.__digest__ (SHA256(cls_name + digest(fields)))
+    so that the lookup key and destructured storage key agree.
+    """
+    import hashlib
+    from fleche.digest import digest, Digest
+    fields = {a.name: getattr(self, a.name) for a in attrs.fields(type(self))}
+    m = hashlib.sha256()
+    m.update(type(self).__name__.encode())
+    m.update(digest(fields).encode())
+    return Digest(m.hexdigest())
 
 
 def _as_float_array(val):

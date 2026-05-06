@@ -165,11 +165,7 @@ class EnsembleMC(ABC):
     seed: Optional[int] = None
     n_workers: int = 1
 
-    def __digest__(self):
-        from fleche.digest import digest
-        return digest({f.name: getattr(self, f.name)
-                       for f in attrs.fields(type(self))
-                       if f.name != 'n_workers'})
+    __digest__ = _attrs_digest
 
     # ── abstract interface ─────────────────────────────────────
     @abstractmethod
