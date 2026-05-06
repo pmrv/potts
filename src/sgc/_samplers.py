@@ -394,7 +394,10 @@ class EnsembleMC(ABC):
         """
         elem_B    = str(self.elements[1])
         delta_n_B = counts_after[elem_B] - counts_before[elem_B]
-        return -beta * (energy_after - energy_before - dmu * delta_n_B)
+        delta     = energy_after - energy_before - dmu * delta_n_B
+        if delta == 0:
+            return 0.0
+        return -beta * delta
 
     def _try_replica_swap(self, t1, d1, t2, d2, w,
                           betas, delta_mus, structures, energies, rng_swap):
@@ -417,6 +420,8 @@ class EnsembleMC(ABC):
             (beta_1 - beta_2) * (energy_1 - energy_2)
             + (n_B_1 - n_B_2) * (beta_2 * dmu_2 - beta_1 * dmu_1)
         )
+        if np.isnan(log_accept):
+            log_accept = 0.0
         if log_accept > 0 or rng_swap.random() < np.exp(log_accept):
             (structures[t1][d1][w],
              structures[t2][d2][w]) = (structures[t2][d2][w],
