@@ -137,6 +137,8 @@ class MCResult:
     replica_swap_rates: Dict[str, float]    # {'T': rate, 'dmu': rate}
     checkpoint: Checkpoint
     n_steps: int
+    expansion: Dict[str, Optional[List[str]]] = Factory(dict)
+        # {parent_name: [expanded_keys] or None for scalars}
 
     __digest__ = _attrs_digest
 
@@ -144,6 +146,13 @@ class MCResult:
     @property
     def observable_names(self) -> Tuple[str, ...]:
         return tuple(self.chains.keys())
+
+    @property
+    def group_names(self) -> Tuple[str, ...]:
+        """Parent observable names (before expansion)."""
+        if self.expansion:
+            return tuple(self.expansion.keys())
+        return self.observable_names
 
     @property
     def conditions(self) -> Conditions:
@@ -219,6 +228,61 @@ class MCResult:
             return arr.reshape(-1, *arr.shape[2:])
 
         return arr
+
+    def _expand_keys(self, name: str) -> List[str]:
+        """Return the expanded chain keys for a parent observable name."""
+        if self.expansion:
+            if name in self.expansion:
+                keys = self.expansion[name]
+                return [name] if keys is None else keys
+        if name in self.chains:
+            return [name]
+        raise KeyError(
+            f"Unknown observable '{name}'. "
+            f"Available groups: {self.group_names}"
+        )
+
+    def get_group(
+        self,
+        name: str,
+        **kwargs,
+    ) -> Dict[str, np.ndarray]:
+        """Retrieve all expanded chains for a parent observable as a dict.
+
+        Parameters
+        ----------
+        name   : Parent observable name (before expansion).
+        **kwargs : Forwarded to :meth:`get` (T, dmu, walker, flat, auto_thin).
+
+        Returns
+        -------
+        dict mapping expanded key -> array.  For scalar observables this
+        is ``{name: array}``.
+        """
+        return {k: self.get(k, **kwargs) for k in self._expand_keys(name)}
+
+    def samples(
+        self,
+        name: str,
+        **kwargs,
+    ) -> np.ndarray:
+        """Like :meth:`get_group` but stacks into a single (S, N) array.
+
+        Parameters
+        ----------
+        name   : Parent observable name (before expansion).
+        **kwargs : Forwarded to :meth:`get`.
+
+        Returns
+        -------
+        ndarray, shape ``(n_samples, n_components)`` for expanded
+        observables, or ``(n_samples,)`` for scalars.
+        """
+        keys = self._expand_keys(name)
+        arrays = [self.get(k, **kwargs) for k in keys]
+        if len(arrays) == 1:
+            return arrays[0]
+        return np.column_stack(arrays)
 
     # ── tabular export ────────────────────────────────────────
     def _filter_condition_indices(self, T=None, dmu=None):
@@ -438,16 +502,29 @@ class MCResult:
             name: np.concatenate([self.chains[name], other.chains[name]], axis=3)
             for name in self.observable_names
         }
-        return MCResult(chains=combined_chains, **_combine_stats(self, other))
+        return MCResult(chains=combined_chains, expansion=self.expansion,
+                        **_combine_stats(self, other))
 
     def drop(self, name: str) -> 'MCResult':
         """Return a new MCResult without observable *name*."""
+        # drop from expansion: remove parent if name is a parent, or
+        # remove expanded key from its parent's list
+        expansion = {}
+        for parent, keys in self.expansion.items():
+            if parent == name:
+                continue
+            if keys is not None and name in keys:
+                remaining = [k for k in keys if k != name]
+                expansion[parent] = remaining if remaining else None
+            else:
+                expansion[parent] = keys
         return MCResult(
             chains={k: v for k, v in self.chains.items() if k != name},
             acceptance_rates=self.acceptance_rates,
             replica_swap_rates=self.replica_swap_rates,
             checkpoint=self.checkpoint,
             n_steps=self.n_steps,
+            expansion=expansion,
         )
 
     def bin(self, bins, transformers=None) -> 'HistogramResult':
@@ -500,6 +577,7 @@ class MCResult:
             n_steps=self.n_steps,
             transformers=tr,
             transformer_states=transformer_states,
+            expansion=self.expansion,
         )
 
     def _bin_probe_shapes(self):
@@ -704,6 +782,18 @@ class MCResult:
         for k, v in state.items():
             object.__setattr__(self, k, v)
 
+    def _format_chains(self) -> str:
+        """Compact chain summary: group names with counts for expanded ones."""
+        if not self.expansion:
+            return str(self.observable_names)
+        parts = []
+        for name, keys in self.expansion.items():
+            if keys is None:
+                parts.append(name)
+            else:
+                parts.append(f"{name}[{len(keys)}]")
+        return '(' + ', '.join(parts) + ')'
+
     def __repr__(self) -> str:
         first_obs = self.observable_names[0]
         n_prod = self.chains[first_obs].shape[3]
@@ -711,7 +801,7 @@ class MCResult:
             f"MCResult(n_steps={self.n_steps}, "
             f"n_production={n_prod}, "
             f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
-            f"chains={self.observable_names})"
+            f"chains={self._format_chains()})"
         )
 
 
@@ -758,11 +848,19 @@ class HistogramResult:
     # Signature: (value, state) -> (transformed_value, new_state)
     transformers:       Dict[str, Callable]                          = Factory(dict)
     transformer_states: Dict[Tuple[float, float], Dict[str, Any]]   = Factory(dict)
+    expansion:          Dict[str, Optional[List[str]]]              = Factory(dict)
 
     # ── derived ───────────────────────────────────────────
     @property
     def observable_names(self) -> Tuple[str, ...]:
         return tuple(next(iter(self.counts.values())).keys())
+
+    @property
+    def group_names(self) -> Tuple[str, ...]:
+        """Parent observable names (before expansion)."""
+        if self.expansion:
+            return tuple(self.expansion.keys())
+        return self.observable_names
 
     @property
     def conditions(self) -> Conditions:
@@ -774,6 +872,20 @@ class HistogramResult:
 
     def _condition_key(self, T, dmu) -> Tuple[float, float]:
         return _condition_key(self.counts, T, dmu)
+
+    def _expand_keys(self, name: str) -> List[str]:
+        """Return the expanded chain keys for a parent observable name."""
+        if self.expansion:
+            if name in self.expansion:
+                keys = self.expansion[name]
+                return [name] if keys is None else keys
+        first_cond = next(iter(self.counts.values()))
+        if name in first_cond:
+            return [name]
+        raise KeyError(
+            f"Unknown observable '{name}'. "
+            f"Available groups: {self.group_names}"
+        )
 
     # ── data access ───────────────────────────────────────
     def get(
@@ -806,6 +918,24 @@ class HistogramResult:
         if walker is not None:
             return centers, np.asarray(walker_counts[walker])
         return centers, np.asarray(sum(walker_counts))
+
+    def get_group(
+        self,
+        name: str,
+        **kwargs,
+    ) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """Retrieve all expanded histograms for a parent observable.
+
+        Parameters
+        ----------
+        name   : Parent observable name (before expansion).
+        **kwargs : Forwarded to :meth:`get` (T, dmu, walker).
+
+        Returns
+        -------
+        dict mapping expanded key -> (bin_centers, counts).
+        """
+        return {k: self.get(k, **kwargs) for k in self._expand_keys(name)}
 
     def mean(
         self, name: str, *,
@@ -882,11 +1012,21 @@ class HistogramResult:
             edges=self.edges,
             transformers=other.transformers,
             transformer_states=other.transformer_states,
+            expansion=self.expansion,
             **_combine_stats(self, other),
         )
 
     def drop(self, name: str) -> 'HistogramResult':
         """Return a new HistogramResult without observable *name*."""
+        expansion = {}
+        for parent, keys in self.expansion.items():
+            if parent == name:
+                continue
+            if keys is not None and name in keys:
+                remaining = [k for k in keys if k != name]
+                expansion[parent] = remaining if remaining else None
+            else:
+                expansion[parent] = keys
         return HistogramResult(
             counts={key: {k: v for k, v in obs.items() if k != name}
                     for key, obs in self.counts.items()},
@@ -901,7 +1041,20 @@ class HistogramResult:
             transformer_states={
                 key: {k: v for k, v in obs.items() if k != name}
                 for key, obs in self.transformer_states.items()},
+            expansion=expansion,
         )
+
+    def _format_chains(self) -> str:
+        """Compact observable summary: group names with counts for expanded ones."""
+        if not self.expansion:
+            return str(self.observable_names)
+        parts = []
+        for name, keys in self.expansion.items():
+            if keys is None:
+                parts.append(name)
+            else:
+                parts.append(f"{name}[{len(keys)}]")
+        return '(' + ', '.join(parts) + ')'
 
     def __repr__(self) -> str:
         first_key = next(iter(self.edges))
@@ -911,5 +1064,5 @@ class HistogramResult:
             f"HistogramResult(n_steps={self.n_steps}, "
             f"n_bins≈{n_bins}, "
             f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
-            f"observables={self.observable_names})"
+            f"observables={self._format_chains()})"
         )
