@@ -250,6 +250,7 @@ class EnsembleMC(ABC):
         return structures, energies
 
     # ── shared continuations ───────────────────────────────────
+    @fl.fleche(hash_code=True, ignore='progress')
     def resume(
         self,
         result: 'MCResult | HistogramResult',
@@ -273,6 +274,7 @@ class EnsembleMC(ABC):
             initial_structures=cp.structures,
         )
 
+    @fl.fleche(hash_code=True, ignore='progress')
     def resume_histogram(
         self,
         result: 'HistogramResult',
@@ -737,6 +739,7 @@ class SGCMC(EnsembleMC):
             return [self._propose_pair_swap, self._propose_transmutation]
         return [self._propose_transmutation]
 
+    @fl.fleche(hash_code=True, ignore='progress')
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -768,6 +771,7 @@ class SGCMC(EnsembleMC):
             initial_structures=None,
         )
 
+    @fl.fleche(hash_code=True, ignore='progress')
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -818,6 +822,7 @@ class CanonicalMC(EnsembleMC):
     def _proposal_methods(self):
         return [self._propose_pair_swap]
 
+    @fl.fleche(hash_code=True, ignore='progress')
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -844,6 +849,7 @@ class CanonicalMC(EnsembleMC):
             composition=self.composition,
         )
 
+    @fl.fleche(hash_code=True, ignore='progress')
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
