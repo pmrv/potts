@@ -126,20 +126,27 @@ def _print_settings(**kwargs):
 
 def _run_epochs(sampler, first_result, epochs, bins, n_steps, outdir, stem,
                 progress):
-    """Save per-epoch MCResults and accumulate a HistogramResult.
+    """Save per-epoch results and accumulate a HistogramResult.
 
-    When epochs > 1 each MCResult is written as ``{stem}_epoch_NNN.pkl``
-    and the accumulated HistogramResult is written as ``{stem}.pkl``.
+    When ``epochs == 1`` the raw :class:`MCResult` is saved as
+    ``{stem}.pkl``.  When ``epochs > 1`` each epoch's MCResult is
+    written as ``{stem}_epoch_NNN.pkl`` and the accumulated
+    HistogramResult is written as ``{stem}.pkl``.
     """
+    if epochs == 1:
+        _save(first_result, os.path.join(outdir, f"{stem}.pkl"))
+        return
+
+    _save(first_result, os.path.join(outdir, f"{stem}_epoch_001.pkl"))
     hist = first_result.bin(bins)
-    _save(hist, os.path.join(outdir, f"{stem}_epoch_001.pkl"))
 
     result = first_result
     for epoch in range(2, epochs + 1):
         click.echo(f"Epoch {epoch}/{epochs}")
         result = sampler.resume(result, n_steps=n_steps, progress=progress)
+        _save(result, os.path.join(outdir, f"{stem}_epoch_{epoch:03d}.pkl"))
         hist = hist.combine(result.bin(hist.edges))
-        _save(hist, os.path.join(outdir, f"{stem}_epoch_{epoch:03d}.pkl"))
+    _save(hist, os.path.join(outdir, f"{stem}.pkl"))
 
 # ── fleche cache setup ────────────────────────────────────
 
@@ -314,10 +321,10 @@ def run_cmc(structure, temperatures, composition, elements,
         min_steps=min_steps,
         seed=seed,
         n_workers=n_workers,
+        composition=composition,
     )
     first = sampler.run(
         temperatures=list(temperatures),
-        composition=composition,
         n_steps=n_steps,
         progress=progress,
     )
@@ -361,4 +368,5 @@ def resume(result_file, structure, calc, n_steps, outdir, progress):
     combined = prev.combine(continuation)
     _save(combined, outpath)
 
-cli()
+if __name__ == '__main__':
+    cli()
