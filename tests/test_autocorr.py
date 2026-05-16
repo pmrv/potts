@@ -83,18 +83,23 @@ class TestIntegratedAutocorrAR1:
 # ═══════════════════════════════════════════════════════════════
 
 class TestIntegratedAutocorrDegenerate:
-    def test_constant_chain_returns_nan(self):
+    def test_constant_chain_returns_inf(self):
         """Regression: previously returned ≈ chain length due to FP drift
-        in ``np.mean``, which collapsed downstream thinning."""
+        in ``np.mean``, which collapsed downstream thinning. A constant
+        chain has zero variance / zero effective samples → τ = +∞."""
         x = np.full(5000, 543.338496)
         tau = _integrated_autocorr(x)
-        assert np.isnan(tau)
+        assert tau == float('inf')
 
-    def test_tiny_constant_offset_returns_nan(self):
+    def test_tiny_constant_offset_returns_inf(self):
         """Same chain, just at a different magnitude."""
         x = np.full(5000, 1e-9)
         tau = _integrated_autocorr(x)
-        assert np.isnan(tau)
+        assert tau == float('inf')
+
+    def test_all_zero_chain_returns_inf(self):
+        tau = _integrated_autocorr(np.zeros(100))
+        assert tau == float('inf')
 
     def test_chain_with_tiny_jitter_above_floor_is_estimated(self):
         """A chain with std comparable to its magnitude is *not*

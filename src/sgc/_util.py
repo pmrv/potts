@@ -59,19 +59,21 @@ def _thin_stride(taus) -> int:
 def _integrated_autocorr(x: np.ndarray, c: float = 5.0) -> float:
     """Windowed integrated autocorrelation time (Sokal 1997).
 
-    Returns NaN for a constant chain (variance below FP-summation
-    noise): the estimator is meaningless there and downstream code
-    treats NaN as "no thinning information."
+    Returns ``+inf`` for a constant chain (zero effective samples).
+    Without this guard, FP-summation drift in ``np.mean`` (~1e-13 over
+    a large array) leaks through the FFT as a perfectly-correlated
+    signal and the estimator returns τ ≈ n. Downstream filtering on
+    ``np.isfinite`` then catches both ``inf`` and ``nan`` uniformly.
     """
     n = len(x)
+    original_scale = float(np.abs(x).max())
     x = x - x.mean()
-    # ``x.std()`` of a perfectly-constant chain can be ~1e-13 due to
-    # floating-point drift in ``np.mean`` over a large array. The FFT
-    # then picks up that drift as a perfectly-correlated signal and
-    # returns τ ≈ n. Guard against that explicitly.
-    scale = np.abs(x).max()
-    if scale == 0 or scale < 1e-12 * (np.abs(x + x.mean()).max() + 1.0):
-        return float('nan')
+    centered_scale = float(np.abs(x).max())
+    # Residual after centering more than 12 orders smaller than the
+    # original magnitude (plus a 1.0 absolute floor so x ≡ 0 also
+    # matches) → chain is effectively constant.
+    if centered_scale < 1e-12 * (original_scale + 1.0):
+        return float('inf')
     f = np.fft.fft(x, n=2 * n)
     acf = np.fft.ifft(f * np.conj(f))[:n].real
     acf /= acf[0]
