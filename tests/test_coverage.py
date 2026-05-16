@@ -406,14 +406,18 @@ class TestAutocorrFallback:
         # Highly autocorrelated short sequence (linear trend): the
         # windowed condition `M >= c * taus[M]` never triggers within
         # the loop, exercising the fallback `return taus[-1]`.
-        # A constant sequence yields NaN autocorrelations, so the
-        # windowed `M >= c*taus[M]` check never fires, exercising the
-        # fallback `return taus[-1]` (NaN).
+        # A short, strictly-positive monotone sequence whose τs stay
+        # ≥ 0; with c=inf the window condition `M >= inf*τ[M]` is
+        # never satisfied, so the function returns the fallback
+        # `τ[-1]`.
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            tau = _integrated_autocorr(np.ones(10), c=5.0)
-        assert np.isnan(tau)
+            tau = _integrated_autocorr(
+                np.array([1.0, 1.0001, 1.0002, 1.0003]),
+                c=float('inf'),
+            )
+        assert np.isfinite(tau)
 
 
 # ═══════════════════════════════════════════════════════════════

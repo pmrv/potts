@@ -9,8 +9,8 @@ from attrs import frozen, field, Factory
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from sgc._util import (
-    _attrs_digest, _as_float_array, _tau_stride, _integrated_autocorr,
-    _condition_key, _combine_stats, _normalise_edges,
+    _attrs_digest, _as_float_array, _tau_stride, _thin_stride,
+    _integrated_autocorr, _condition_key, _combine_stats, _normalise_edges,
 )
 
 
@@ -354,10 +354,10 @@ class MCResult:
             T_val, dmu_val = float(temps[t]), float(dmus[d])
             for w in range(self.n_walkers):
                 if auto_thin:
-                    stride = _tau_stride(max(
+                    stride = _thin_stride(
                         float(self.autocorrelation_time(name, T=T_val, dmu=dmu_val)[w])
                         for name in names
-                    ))
+                    )
                 else:
                     stride = 1
 

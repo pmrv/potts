@@ -35,14 +35,43 @@ def _as_float_array(val):
 # ── diagnostics helpers ────────────────────────────────────────
 
 def _tau_stride(tau: float) -> int:
-    """Convert autocorrelation time to an integer stride (>=1)."""
+    """Convert autocorrelation time to an integer stride (>=1).
+
+    Non-finite τ (NaN, ±inf) collapse to stride 1, i.e. "no information,
+    don't thin."
+    """
     return max(1, round(float(tau))) if np.isfinite(tau) else 1
 
 
+def _thin_stride(taus) -> int:
+    """Pick a single stride from a collection of per-observable τ values.
+
+    Ignores non-finite entries (constant chains, undefined estimates),
+    so a single pathological observable cannot collapse the table.
+    Returns 1 when nothing finite is available.
+    """
+    finite = [float(t) for t in taus if np.isfinite(t)]
+    if not finite:
+        return 1
+    return _tau_stride(max(finite))
+
+
 def _integrated_autocorr(x: np.ndarray, c: float = 5.0) -> float:
-    """Windowed integrated autocorrelation time (Sokal 1997)."""
+    """Windowed integrated autocorrelation time (Sokal 1997).
+
+    Returns NaN for a constant chain (variance below FP-summation
+    noise): the estimator is meaningless there and downstream code
+    treats NaN as "no thinning information."
+    """
     n = len(x)
     x = x - x.mean()
+    # ``x.std()`` of a perfectly-constant chain can be ~1e-13 due to
+    # floating-point drift in ``np.mean`` over a large array. The FFT
+    # then picks up that drift as a perfectly-correlated signal and
+    # returns τ ≈ n. Guard against that explicitly.
+    scale = np.abs(x).max()
+    if scale == 0 or scale < 1e-12 * (np.abs(x + x.mean()).max() + 1.0):
+        return float('nan')
     f = np.fft.fft(x, n=2 * n)
     acf = np.fft.ifft(f * np.conj(f))[:n].real
     acf /= acf[0]
