@@ -487,14 +487,21 @@ class TestReplicaSwapRejection:
         # Even if all accepted, the code path is tested by the run itself
         assert 0.0 <= rate <= 1.0
 
-    def test_exchange_preserves_per_rung_mean_energy(self, au4):
+    def test_exchange_preserves_per_rung_mean_energy(self):
         """Three-T replica-exchange run should give the same per-T mean
         energy as three isolated single-T runs (within MC noise).
 
         Replica exchange swaps configurations between temperature rungs
         but each rung's recorded samples must still be drawn from the
         canonical distribution at that temperature.
+
+        Uses a 32-atom 2×2×2 cubic FCC supercell so the per-T energy
+        scale is large enough for a meaningful comparison (the 4-atom
+        ``au4`` fixture has too narrow an energy spread for this test).
         """
+        cell = bulk("Au", "fcc", a=4.08, cubic=True) * (2, 2, 2)
+        cell.calc = EMT()
+
         temps = [300.0, 600.0, 1200.0]
         n_walkers = 2
         n_steps = 300
@@ -502,7 +509,7 @@ class TestReplicaSwapRejection:
         dmu = 0.5
 
         joint = SGCMC(
-            base=au4, elements=ELEMS, n_walkers=n_walkers,
+            base=cell, elements=ELEMS, n_walkers=n_walkers,
             burn_in=burn_in, thin=1, seed=11,
         ).run(temperatures=temps, delta_mu=dmu,
               n_steps=n_steps, progress=False)
@@ -510,7 +517,7 @@ class TestReplicaSwapRejection:
         isolated_means = []
         for i, T in enumerate(temps):
             r = SGCMC(
-                base=au4, elements=ELEMS, n_walkers=n_walkers,
+                base=cell, elements=ELEMS, n_walkers=n_walkers,
                 burn_in=burn_in, thin=1, seed=23 + i,
             ).run(temperatures=T, delta_mu=dmu,
                   n_steps=n_steps, progress=False)
