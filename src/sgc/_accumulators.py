@@ -56,6 +56,13 @@ class _HistogramAccumulator:
     transformer_states: dict        = field(init=False)
 
     def __attrs_post_init__(self):
+        unknown = set(self.transformers) - set(self.observables)
+        if unknown:
+            raise ValueError(
+                f"transformers reference unknown observables: {sorted(unknown)}. "
+                f"Keys must be parent observable names; "
+                f"known: {sorted(self.observables)}"
+            )
         self.counts = {}
         self.transformer_states = {}
         for T in self.temps:
@@ -67,18 +74,13 @@ class _HistogramAccumulator:
                         for _ in range(self.n_w)]
                     for k in cond_edges
                 }
+                cond_init = self.initial_states.get(key, {})
                 self.transformer_states[key] = {
-                    k: self.initial_states.get(key, {}).get(k)
-                    for k in cond_edges
+                    obs_name: cond_init.get(obs_name)
+                    for obs_name in self.observables
                 }
 
-    def _bin_one(self, key, chain_key, raw_val, w, cond_states):
-        """Transform (if needed) and bin a single scalar value."""
-        tr = self.transformers.get(chain_key)
-        if tr is not None:
-            v, cond_states[chain_key] = tr(raw_val, cond_states[chain_key])
-        else:
-            v = raw_val
+    def _bin_scalar(self, key, chain_key, v, w):
         e = self.edges[key][chain_key]
         idx = int(np.clip(
             np.searchsorted(e, v, side='right') - 1,
@@ -92,14 +94,17 @@ class _HistogramAccumulator:
         cond_states = self.transformer_states[key]
         for obs_name, fn in self.observables.items():
             val = E if obs_name == 'energy' else fn(struct)
+            tr = self.transformers.get(obs_name)
+            if tr is not None:
+                val, cond_states[obs_name] = tr(val, cond_states[obs_name])
             exp = self.expansion[obs_name]
             if exp is None:
                 if obs_name in cond_edges:
-                    self._bin_one(key, obs_name, val, w, cond_states)
+                    self._bin_scalar(key, obs_name, val, w)
             else:
                 for k in exp:
                     if k in cond_edges:
-                        self._bin_one(key, k, val[k], w, cond_states)
+                        self._bin_scalar(key, k, val[k], w)
 
     def build(self, **kwargs) -> 'HistogramResult':
         return HistogramResult(

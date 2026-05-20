@@ -573,6 +573,11 @@ class TestBinAdvanced:
         total = sum(c.sum() for c in h.counts[key]['energy'])
         assert total == 2 * 30
 
+    def test_bin_unknown_transformer_key_raises(self):
+        r = _mcresult(n_samples=5)
+        with pytest.raises(ValueError, match='unknown observables'):
+            r.bin(8, transformers={'bogus': lambda v, s: (v, s)})
+
     def test_bin_constant_observable(self):
         # zero ptp → auto_edges uses val ± 0.5
         chains = _flat_chains({'energy': [[1.0] * 10, [1.0] * 10]})
@@ -979,6 +984,43 @@ class TestHistogramAccumulator:
         key = (300.0, 0.0)
         assert acc.counts[key]['x'][0][3] == 1   # x=3.0 → bin 3
         assert acc.counts[key]['y'][0][7] == 1   # y=7.0 → bin 7
+
+    def test_unknown_transformer_key_raises(self):
+        observables = {'energy': lambda s: s}
+        expansion = {'energy': None}
+        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        with pytest.raises(ValueError, match='unknown observables'):
+            _HistogramAccumulator(
+                observables, expansion, ['energy'],
+                np.array([300.0]), np.array([0.0]), 1,
+                edges, transformers={'bogus': lambda v, s: (v, s)})
+
+    def test_transformer_keyed_by_parent_receives_dict(self):
+        """Transformer on a dict-returning observable receives the full dict."""
+        seen = []
+        def tr(val, state):
+            seen.append(dict(val))
+            return {'x': val['x'] * 2, 'y': val['y'] + 1}, (state or 0) + 1
+
+        observables = {'vec': lambda s: {'x': 1.0, 'y': 2.0}}
+        expansion = {'vec': ['x', 'y']}
+        edges = {(300.0, 0.0): {
+            'x': np.linspace(0, 10, 11),
+            'y': np.linspace(0, 10, 11),
+        }}
+        acc = _HistogramAccumulator(
+            observables, expansion, ['x', 'y'],
+            np.array([300.0]), np.array([0.0]), 1,
+            edges, transformers={'vec': tr})
+        acc.record(0, 0, 0, 0.0, None)
+        acc.record(0, 0, 0, 0.0, None)
+        key = (300.0, 0.0)
+        # x: 1*2 = 2 → bin 2; y: 2+1 = 3 → bin 3 (twice)
+        assert acc.counts[key]['x'][0][2] == 2
+        assert acc.counts[key]['y'][0][3] == 2
+        # Transformer saw the raw dict twice, state accumulated to 2
+        assert len(seen) == 2 and seen[0] == {'x': 1.0, 'y': 2.0}
+        assert acc.transformer_states[key]['vec'] == 2
 
     def test_build_returns_histogram_result(self):
         acc = self._make()

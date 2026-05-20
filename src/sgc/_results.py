@@ -560,12 +560,20 @@ class MCResult:
               ``{'n_bins': int, 'range': (lo, hi)}``.
 
         transformers : dict, optional
-            ``{chain_key: callable}`` with signature
+            ``{parent_observable_name: callable}`` with signature
             ``(value, state) -> (transformed_value, new_state)``.
-            Receives the full value (possibly multi-D) before
-            per-component binning.
+            Receives the full per-sample value (scalar, dict, or array
+            with the chain's trailing shape) and must return a value of
+            the same kind/shape.  State is per ``(T, Δμ)`` per parent
+            observable.  Unknown keys raise ``ValueError``.
         """
         tr = transformers or {}
+        unknown = set(tr) - set(self.observable_names)
+        if unknown:
+            raise ValueError(
+                f"transformers reference unknown observables: {sorted(unknown)}. "
+                f"Known: {sorted(self.observable_names)}"
+            )
         chain_shapes, comp_map = self._bin_probe_shapes()
         edges = self._bin_build_edges(bins, chain_shapes, comp_map)
         counts, transformer_states = self._bin_fill(
@@ -746,8 +754,7 @@ class MCResult:
                                         ))
                                         counts[cond_key][exp_k][w][idx] += 1
 
-                    for exp_k, _ in active:
-                        cond_tr_states[exp_k] = state
+                    cond_tr_states[k] = state
 
                 transformer_states[cond_key] = cond_tr_states
         return counts, transformer_states
