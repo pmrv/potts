@@ -487,6 +487,50 @@ class TestReplicaSwapRejection:
         # Even if all accepted, the code path is tested by the run itself
         assert 0.0 <= rate <= 1.0
 
+    def test_exchange_preserves_per_rung_mean_energy(self, au4):
+        """Three-T replica-exchange run should give the same per-T mean
+        energy as three isolated single-T runs (within MC noise).
+
+        Replica exchange swaps configurations between temperature rungs
+        but each rung's recorded samples must still be drawn from the
+        canonical distribution at that temperature.
+        """
+        temps = [300.0, 600.0, 1200.0]
+        n_walkers = 2
+        n_steps = 300
+        burn_in = 50
+        dmu = 0.5
+
+        joint = SGCMC(
+            base=au4, elements=ELEMS, n_walkers=n_walkers,
+            burn_in=burn_in, thin=1, seed=11,
+        ).run(temperatures=temps, delta_mu=dmu,
+              n_steps=n_steps, progress=False)
+
+        isolated_means = []
+        for i, T in enumerate(temps):
+            r = SGCMC(
+                base=au4, elements=ELEMS, n_walkers=n_walkers,
+                burn_in=burn_in, thin=1, seed=23 + i,
+            ).run(temperatures=T, delta_mu=dmu,
+                  n_steps=n_steps, progress=False)
+            isolated_means.append(float(r.chains['energy'].mean()))
+
+        joint_e = joint.chains['energy']  # (nT, 1, nW, nS)
+        for i, T in enumerate(temps):
+            samples = joint_e[i, 0].ravel()
+            joint_mean = float(samples.mean())
+            # Pooled standard error across the (nW * nS) joint samples
+            # plus the isolated reference, padded for chain
+            # autocorrelation; 4× tolerance is comfortably loose given
+            # 1500 steps × 4 walkers on a 4-atom cell.
+            sem = samples.std(ddof=1) / np.sqrt(samples.size)
+            tol = max(4 * sem, 0.05)  # eV
+            assert abs(joint_mean - isolated_means[i]) < tol, (
+                f"T={T}: joint={joint_mean:.4f} eV, "
+                f"isolated={isolated_means[i]:.4f} eV, tol={tol:.4f}"
+            )
+
     def test_swap_with_zero_temperature_rejects(self, au4):
         """Replica exchange with T=0 must not always accept."""
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
