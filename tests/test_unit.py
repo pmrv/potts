@@ -565,10 +565,7 @@ class TestDiagnosticEdges:
 class TestBinAdvanced:
     def test_bin_with_transformer(self):
         r = _mcresult(n_samples=30)
-        # transformer that doubles value
-        def double(val, state):
-            return val * 2, state
-        h = r.bin(10, transformers={'energy': double})
+        h = r.bin(10, transformers={'energy': lambda val: val * 2})
         key = next(iter(h.counts))
         total = sum(c.sum() for c in h.counts[key]['energy'])
         assert total == 2 * 30
@@ -576,7 +573,7 @@ class TestBinAdvanced:
     def test_bin_unknown_transformer_key_raises(self):
         r = _mcresult(n_samples=5)
         with pytest.raises(ValueError, match='unknown observables'):
-            r.bin(8, transformers={'bogus': lambda v, s: (v, s)})
+            r.bin(8, transformers={'bogus': lambda v: v})
 
     def test_bin_constant_observable(self):
         # zero ptp → auto_edges uses val ± 0.5
@@ -955,13 +952,10 @@ class TestHistogramAccumulator:
         observables = {'energy': lambda s: s}
         expansion = {'energy': None}
         edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
-        # Transformer doubles the value
-        def doubler(val, state):
-            return val * 2, state
         acc = _HistogramAccumulator(
             observables, expansion, ['energy'],
             np.array([300.0]), np.array([0.0]), 1,
-            edges, transformers={'energy': doubler})
+            edges, transformers={'energy': lambda val: val * 2})
         acc.record(0, 0, 0, 2.0, None)  # doubled → 4.0 → bin 4
         key = (300.0, 0.0)
         assert acc.counts[key]['energy'][0][4] == 1
@@ -993,14 +987,14 @@ class TestHistogramAccumulator:
             _HistogramAccumulator(
                 observables, expansion, ['energy'],
                 np.array([300.0]), np.array([0.0]), 1,
-                edges, transformers={'bogus': lambda v, s: (v, s)})
+                edges, transformers={'bogus': lambda v: v})
 
     def test_transformer_keyed_by_parent_receives_dict(self):
         """Transformer on a dict-returning observable receives the full dict."""
         seen = []
-        def tr(val, state):
+        def tr(val):
             seen.append(dict(val))
-            return {'x': val['x'] * 2, 'y': val['y'] + 1}, (state or 0) + 1
+            return {'x': val['x'] * 2, 'y': val['y'] + 1}
 
         observables = {'vec': lambda s: {'x': 1.0, 'y': 2.0}}
         expansion = {'vec': ['x', 'y']}
@@ -1018,9 +1012,7 @@ class TestHistogramAccumulator:
         # x: 1*2 = 2 → bin 2; y: 2+1 = 3 → bin 3 (twice)
         assert acc.counts[key]['x'][0][2] == 2
         assert acc.counts[key]['y'][0][3] == 2
-        # Transformer saw the raw dict twice, state accumulated to 2
         assert len(seen) == 2 and seen[0] == {'x': 1.0, 'y': 2.0}
-        assert acc.transformer_states[key]['vec'] == 2
 
     def test_build_returns_histogram_result(self):
         acc = self._make()
@@ -1091,6 +1083,65 @@ class TestHistogramResultExtended:
         hr = _hist_result()
         dropped = hr.drop('energy')
         assert 'energy' not in dropped.observable_names
+
+    def test_combine_with_mcresult_bins_and_sums(self):
+        """combine(mc) bins mc's chains using self.edges + self.transformers
+        and adds the resulting counts into self.counts."""
+        mc = _mcresult(n_walkers=2, n_samples=30, seed=1)
+        h0 = mc.bin(8, transformers={'energy': lambda v: v + 1.0})
+        # Bin a second independent MC into h0; counts should double for any
+        # bin populated by both runs.
+        mc2 = _mcresult(n_walkers=2, n_samples=30, seed=2)
+        h1 = h0.combine(mc2)
+        key = next(iter(h1.counts))
+        # Total counts per chain == 2 * (nW * nS) since each call deposits
+        # nW * nS samples per scalar observable.
+        for name in h0.observable_names:
+            total = sum(c.sum() for c in h1.counts[key][name])
+            assert total == 2 * 2 * 30
+        # Edges and transformers preserved from self.
+        assert h1.edges is h0.edges
+        assert h1.transformers is h0.transformers
+
+    def test_combine_with_mcresult_missing_observable_raises(self):
+        h = _hist_result(n_walkers=2)
+        # _hist_result only has 'energy'; build an mc with the right grid
+        # but no 'energy' chain.
+        cp = _checkpoint(n_walkers=2)
+        mc = MCResult(
+            chains={'other': np.zeros((1, 1, 2, 5))},
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=cp,
+            n_steps=5,
+        )
+        with pytest.raises(ValueError, match='missing observable'):
+            h.combine(mc)
+
+    def test_combine_with_mcresult_wrong_n_walkers_raises(self):
+        h = _hist_result(n_walkers=2)
+        mc = _mcresult(n_walkers=1, n_samples=5)
+        with pytest.raises(ValueError, match='n_walkers'):
+            h.combine(mc)
+
+    def test_combine_with_mcresult_wrong_conditions_raises(self):
+        h = _hist_result(n_walkers=2)
+        # _hist_result uses (300, 0); build an mc at a different temperature.
+        mc = MCResult(
+            chains={'energy': np.zeros((1, 1, 2, 5))},
+            acceptance_rates=np.full((1, 1, 2), 0.5),
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=Checkpoint(
+                conditions=Conditions(
+                    temperatures=[999.0], delta_mus=[0.0],
+                    compositions=[[float('nan')]], elements=['Au', 'Pt'],
+                ),
+                structures=[[[None] * 2]],
+            ),
+            n_steps=5,
+        )
+        with pytest.raises(ValueError, match='condition grid mismatch'):
+            h.combine(mc)
 
     def test_repr(self):
         hr = _hist_result(n_bins=20)

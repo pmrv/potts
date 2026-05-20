@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from attrs import define, field, Factory
+from attrs import define, field
 from typing import Any, Dict
 
 from sgc._results import MCResult, HistogramResult
@@ -51,9 +51,7 @@ class _HistogramAccumulator:
     n_w:            int
     edges:          dict
     transformers:   dict
-    initial_states: dict            = Factory(dict)
     counts:         dict            = field(init=False)
-    transformer_states: dict        = field(init=False)
 
     def __attrs_post_init__(self):
         unknown = set(self.transformers) - set(self.observables)
@@ -64,7 +62,6 @@ class _HistogramAccumulator:
                 f"known: {sorted(self.observables)}"
             )
         self.counts = {}
-        self.transformer_states = {}
         for T in self.temps:
             for dmu in self.delta_mus:
                 key = (float(T), float(dmu))
@@ -73,11 +70,6 @@ class _HistogramAccumulator:
                     k: [np.zeros(len(cond_edges[k]) - 1, dtype=np.int64)
                         for _ in range(self.n_w)]
                     for k in cond_edges
-                }
-                cond_init = self.initial_states.get(key, {})
-                self.transformer_states[key] = {
-                    obs_name: cond_init.get(obs_name)
-                    for obs_name in self.observables
                 }
 
     def _bin_scalar(self, key, chain_key, v, w):
@@ -91,12 +83,11 @@ class _HistogramAccumulator:
     def record(self, t, d, w, E, struct):
         key = (float(self.temps[t]), float(self.delta_mus[d]))
         cond_edges = self.edges[key]
-        cond_states = self.transformer_states[key]
         for obs_name, fn in self.observables.items():
             val = E if obs_name == 'energy' else fn(struct)
             tr = self.transformers.get(obs_name)
             if tr is not None:
-                val, cond_states[obs_name] = tr(val, cond_states[obs_name])
+                val = tr(val)
             exp = self.expansion[obs_name]
             if exp is None:
                 if obs_name in cond_edges:
@@ -110,6 +101,5 @@ class _HistogramAccumulator:
         return HistogramResult(
             counts=self.counts, edges=self.edges,
             transformers=self.transformers,
-            transformer_states=self.transformer_states,
             **kwargs,
         )

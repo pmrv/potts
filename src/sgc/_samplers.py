@@ -279,23 +279,19 @@ class EnsembleMC(ABC):
         self,
         result: 'HistogramResult',
         n_steps: int = 5000,
-        transformers: Optional[dict] = None,
         progress: bool = True,
     ) -> 'HistogramResult':
         """
         Continue a histogram run from *result*'s final structures.
 
-        Uses *result*'s edges and transformer states.  Returns a fresh
+        Reuses *result*'s edges and transformers.  Returns a fresh
         :class:`HistogramResult`; call ``result.combine(continuation)``
         to merge counts.
         """
-        transformer_map = transformers or {}
-        initial_states  = result.transformer_states if isinstance(
-            result, HistogramResult) else {}
+        transformer_map = dict(result.transformers)
         hist_factory = lambda obs, exp, keys, temps, dmus, nw: \
             _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
-                                  result.edges, transformer_map,
-                                  initial_states=initial_states)
+                                  result.edges, transformer_map)
         cp = result.checkpoint
         return self._execute(
             temps=cp.conditions.temperatures,

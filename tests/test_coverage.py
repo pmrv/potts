@@ -232,7 +232,7 @@ class TestSummaryAutocorrException:
 # ═══════════════════════════════════════════════════════════════
 
 class TestBinVectorTransformer:
-    def test_bin_vector_with_stateful_transformer(self):
+    def test_bin_vector_with_transformer(self):
         rng = np.random.default_rng(0)
         # vector chain shape (1, 1, 2, 10, 3)
         chains = {
@@ -250,11 +250,8 @@ class TestBinVectorTransformer:
                                        'descriptors_1',
                                        'descriptors_2']},
         )
-        # stateful transformer: returns v unchanged, but accumulates state
-        def tr(v, state):
-            state = (state or 0) + 1
-            return v, state
-        h = r.bin(8, transformers={'descriptors': tr})
+        # stateless transformer: negates every component
+        h = r.bin(8, transformers={'descriptors': lambda v: -v})
         # total counts per walker per component == 10 samples
         for key, obs in h.counts.items():
             for k in ('descriptors_0', 'descriptors_1', 'descriptors_2'):
@@ -300,7 +297,6 @@ def _make_hist(n_temps=1, n_dmus=1, n_walkers=2, n_bins=8, expansion=None):
         checkpoint=_ckpt(n_temps, n_dmus, n_walkers),
         n_steps=n_bins,
         transformers={},
-        transformer_states={k: {'energy': None, 'n_Au': None} for k in keys},
     )
     if expansion is not None:
         kwargs['expansion'] = expansion
@@ -366,8 +362,6 @@ class TestHistogramDropExpansion:
             checkpoint=_ckpt(),
             n_steps=4,
             transformers={},
-            transformer_states={keys[0]: {'d_0': None, 'd_1': None,
-                                          'energy': None}},
             expansion={'energy': None,
                        'desc': ['d_0', 'd_1']},
         )
@@ -389,7 +383,6 @@ class TestHistogramDropExpansion:
             checkpoint=_ckpt(),
             n_steps=4,
             transformers={},
-            transformer_states={keys[0]: {'d_0': None, 'energy': None}},
             expansion={'energy': None, 'desc': ['d_0']},
         )
         h2 = h.drop('d_0')

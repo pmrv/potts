@@ -14,6 +14,91 @@ from sgc._util import (
 )
 
 
+def _vectorised_bincount(values: np.ndarray, e: np.ndarray, n_bins: int) -> np.ndarray:
+    """Bin a 1-D array of values into *n_bins* using pre-computed edges.
+
+    Returns int64 counts of length *n_bins*.  Out-of-range values are
+    clipped into the first / last bin.
+    """
+    idx = np.searchsorted(e, values, side='right') - 1
+    np.clip(idx, 0, n_bins - 1, out=idx)
+    return np.bincount(idx, minlength=n_bins).astype(np.int64)
+
+
+def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
+                           transformers, n_walkers, temps, dmus):
+    """Bin per-walker chain samples into histogram counts.
+
+    *chains* is a ``{name: ndarray(nT, nD, nW, nS, *shape)}`` dict.
+    Returns ``counts[(T, Δμ)][exp_k][w] -> ndarray(n_bins,)``.
+
+    If a parent observable has a transformer, ``fn(value)`` is applied
+    sample-by-sample (Python loop).  Otherwise the per-walker sample
+    array is binned in one vectorised call.
+    """
+    counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
+        key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
+                      for _ in range(n_walkers)]
+              for exp_k in edges[key]}
+        for key in edges
+    }
+
+    for t, T in enumerate(temps):
+        for d, dmu in enumerate(dmus):
+            cond_key = (float(T), float(dmu))
+            cond_edges = edges[cond_key]
+            for k, comps in comp_map.items():
+                active = [(exp_k, i) for exp_k, i in comps
+                          if exp_k in cond_edges]
+                if not active:
+                    continue
+
+                fn = transformers.get(k)
+                is_scalar = (chain_shapes[k] == ())
+                arr = chains[k][t, d]    # (nW, nS, ...)
+
+                if fn is None:
+                    for w in range(n_walkers):
+                        if is_scalar:
+                            exp_k, _ = active[0]
+                            e = cond_edges[exp_k]
+                            n_bins = len(e) - 1
+                            vals = arr[w].astype(float).ravel()
+                            counts[cond_key][exp_k][w] += \
+                                _vectorised_bincount(vals, e, n_bins)
+                        else:
+                            flat = arr[w].reshape(arr.shape[1], -1).astype(float)
+                            for exp_k, i in active:
+                                e = cond_edges[exp_k]
+                                n_bins = len(e) - 1
+                                counts[cond_key][exp_k][w] += \
+                                    _vectorised_bincount(flat[:, i], e, n_bins)
+                else:
+                    for w in range(n_walkers):
+                        for s in range(arr.shape[1]):
+                            v = fn(arr[w, s])
+                            if is_scalar:
+                                exp_k, _ = active[0]
+                                e = cond_edges[exp_k]
+                                idx = int(np.clip(
+                                    np.searchsorted(e, v, 'right') - 1,
+                                    0, len(e) - 2,
+                                ))
+                                counts[cond_key][exp_k][w][idx] += 1
+                            else:
+                                v_flat = np.asarray(v).ravel()
+                                for exp_k, i in active:
+                                    e = cond_edges[exp_k]
+                                    idx = int(np.clip(
+                                        np.searchsorted(e, float(v_flat[i]),
+                                                        'right') - 1,
+                                        0, len(e) - 2,
+                                    ))
+                                    counts[cond_key][exp_k][w][idx] += 1
+
+    return counts
+
+
 # ═══════════════════════════════════════════════════════════════
 # Conditions — thermodynamic grid
 # ═══════════════════════════════════════════════════════════════
@@ -561,11 +646,10 @@ class MCResult:
 
         transformers : dict, optional
             ``{parent_observable_name: callable}`` with signature
-            ``(value, state) -> (transformed_value, new_state)``.
-            Receives the full per-sample value (scalar, dict, or array
-            with the chain's trailing shape) and must return a value of
-            the same kind/shape.  State is per ``(T, Δμ)`` per parent
-            observable.  Unknown keys raise ``ValueError``.
+            ``(value) -> transformed_value``.  Pure function: receives
+            the full per-sample value (scalar, dict, or array with the
+            chain's trailing shape) and must return a value of the same
+            kind/shape.  Unknown keys raise ``ValueError``.
         """
         tr = transformers or {}
         unknown = set(tr) - set(self.observable_names)
@@ -576,8 +660,16 @@ class MCResult:
             )
         chain_shapes, comp_map = self._bin_probe_shapes()
         edges = self._bin_build_edges(bins, chain_shapes, comp_map)
-        counts, transformer_states = self._bin_fill(
-            edges, comp_map, chain_shapes, tr)
+        counts = _fill_histogram_counts(
+            chains=self.chains,
+            edges=edges,
+            comp_map=comp_map,
+            chain_shapes=chain_shapes,
+            transformers=tr,
+            n_walkers=self.n_walkers,
+            temps=self.conditions.temperatures,
+            dmus=self.conditions.delta_mus,
+        )
         return HistogramResult(
             counts=counts,
             edges=edges,
@@ -586,7 +678,6 @@ class MCResult:
             checkpoint=self.checkpoint,
             n_steps=self.n_steps,
             transformers=tr,
-            transformer_states=transformer_states,
             expansion=self.expansion,
         )
 
@@ -663,101 +754,6 @@ class MCResult:
                 edges[cond_key] = cond_edges
         return edges
 
-    @staticmethod
-    def _vectorised_bincount(values, e, n_bins):
-        """Bin a 1-D array of values into *n_bins* using pre-computed edges.
-
-        Returns an int64 counts array of length *n_bins*.  Out-of-range
-        values are clipped into the first / last bin.
-        """
-        idx = np.searchsorted(e, values, side='right') - 1
-        np.clip(idx, 0, n_bins - 1, out=idx)
-        return np.bincount(idx, minlength=n_bins).astype(np.int64)
-
-    def _bin_fill(self, edges, comp_map, chain_shapes, tr):
-        """Populate histogram counts from chain samples.
-
-        When no transformer is active for a chain, the entire
-        per-walker sample array is binned in one vectorised
-        ``np.searchsorted`` + ``np.bincount`` call.  The per-sample
-        Python loop is only used when a stateful transformer must be
-        applied sequentially.
-        """
-        temps = self.conditions.temperatures
-        dmus  = self.conditions.delta_mus
-
-        counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
-            key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
-                          for _ in range(self.n_walkers)]
-                  for exp_k in edges[key]}
-            for key in edges
-        }
-
-        transformer_states: Dict[Tuple[float, float], Dict[str, Any]] = {}
-        for t, T in enumerate(temps):
-            for d, dmu in enumerate(dmus):
-                cond_key = (float(T), float(dmu))
-                cond_edges = edges[cond_key]
-                cond_tr_states: Dict[str, Any] = {}
-
-                for k, comps in comp_map.items():
-                    active = [(exp_k, i) for exp_k, i in comps
-                              if exp_k in cond_edges]
-                    if not active:
-                        continue
-
-                    fn = tr.get(k)
-                    is_scalar = (chain_shapes[k] == ())
-                    state = None
-                    arr = self.chains[k][t, d]    # (nW, nS, ...)
-
-                    # ── fast path: no transformer → vectorised binning ──
-                    if fn is None:
-                        for w in range(self.n_walkers):
-                            if is_scalar:
-                                exp_k, _ = active[0]
-                                e = cond_edges[exp_k]
-                                n_bins = len(e) - 1
-                                vals = arr[w].astype(float).ravel()
-                                counts[cond_key][exp_k][w] += \
-                                    self._vectorised_bincount(vals, e, n_bins)
-                            else:
-                                flat = arr[w].reshape(arr.shape[1], -1).astype(float)
-                                for exp_k, i in active:
-                                    e = cond_edges[exp_k]
-                                    n_bins = len(e) - 1
-                                    counts[cond_key][exp_k][w] += \
-                                        self._vectorised_bincount(
-                                            flat[:, i], e, n_bins)
-                    # ── slow path: stateful transformer → per-sample ──
-                    else:
-                        for w in range(self.n_walkers):
-                            for s in range(arr.shape[1]):
-                                raw = arr[w, s]
-                                v, state = fn(raw, state)
-                                if is_scalar:
-                                    exp_k, _ = active[0]
-                                    e = cond_edges[exp_k]
-                                    idx = int(np.clip(
-                                        np.searchsorted(e, v, 'right') - 1,
-                                        0, len(e) - 2,
-                                    ))
-                                    counts[cond_key][exp_k][w][idx] += 1
-                                else:
-                                    v_flat = np.asarray(v).ravel()
-                                    for exp_k, i in active:
-                                        e = cond_edges[exp_k]
-                                        idx = int(np.clip(
-                                            np.searchsorted(e, float(v_flat[i]),
-                                                            'right') - 1,
-                                            0, len(e) - 2,
-                                        ))
-                                        counts[cond_key][exp_k][w][idx] += 1
-
-                    cond_tr_states[k] = state
-
-                transformer_states[cond_key] = cond_tr_states
-        return counts, transformer_states
 
     def __getstate__(self):
         return {a.name: getattr(self, a.name)
@@ -853,10 +849,8 @@ class HistogramResult:
 
     __digest__ = _attrs_digest
 
-    # Stateful transformers applied before binning.
-    # Signature: (value, state) -> (transformed_value, new_state)
+    # Pure transformers applied before binning.  Signature: value -> value.
     transformers:       Dict[str, Callable]                          = Factory(dict)
-    transformer_states: Dict[Tuple[float, float], Dict[str, Any]]   = Factory(dict)
     expansion:          Dict[str, Optional[List[str]]]              = Factory(dict)
 
     # ── derived ───────────────────────────────────────────
@@ -1001,28 +995,81 @@ class HistogramResult:
         lines.append("")
         return "\n".join(lines)
 
-    def combine(self, other: 'HistogramResult') -> 'HistogramResult':
-        """Merge two sequential runs by summing bin counts.
+    def combine(self, other) -> 'HistogramResult':
+        """Merge another result into this histogram.
 
-        Both results must have the same per-condition edges (i.e. from the
-        same ``bin()`` call or from ``resume_histogram``).
+        Accepts either:
+
+        - ``HistogramResult`` with matching per-condition edges: sums
+          the bin counts.
+        - ``MCResult``: bins ``other.chains`` through ``self.transformers``
+          and ``self.edges``, then sums into ``self.counts``.
+
+        In both cases ``self``'s edges, transformers, and expansion are
+        preserved on the returned object.
         """
-        combined = {
-            key: {
-                obs: [np.asarray(self.counts[key][obs][w])
-                      + np.asarray(other.counts[key][obs][w])
-                      for w in range(self.n_walkers)]
-                for obs in obs_dict
+        if isinstance(other, MCResult):
+            new_counts = self._bin_mcresult(other)
+        else:
+            new_counts = {
+                key: {obs: [np.asarray(other.counts[key][obs][w])
+                            for w in range(self.n_walkers)]
+                      for obs in obs_dict}
+                for key, obs_dict in self.counts.items()
             }
+        combined = {
+            key: {obs: [np.asarray(self.counts[key][obs][w])
+                        + new_counts[key][obs][w]
+                        for w in range(self.n_walkers)]
+                  for obs in obs_dict}
             for key, obs_dict in self.counts.items()
         }
         return HistogramResult(
             counts=combined,
             edges=self.edges,
-            transformers=other.transformers,
-            transformer_states=other.transformer_states,
+            transformers=self.transformers,
             expansion=self.expansion,
             **_combine_stats(self, other),
+        )
+
+    def _bin_mcresult(self, mc: 'MCResult'):
+        """Bin *mc*'s chains through self.transformers into self.edges.
+
+        Validates that *mc*'s observables, conditions, and walker count
+        are compatible with self.  Returns a fresh
+        ``{(T,Δμ): {exp_k: [ndarray, ...]}}`` counts dict.
+        """
+        missing = set(self.observable_names) - set(mc.observable_names)
+        if missing:
+            raise ValueError(
+                f"MCResult missing observable chains required by histogram: "
+                f"{sorted(missing)}"
+            )
+        if mc.n_walkers != self.n_walkers:
+            raise ValueError(
+                f"n_walkers mismatch: histogram has {self.n_walkers}, "
+                f"MCResult has {mc.n_walkers}"
+            )
+        hist_temps = sorted({T for T, _ in self.edges})
+        hist_dmus  = sorted({d for _, d in self.edges})
+        mc_temps = sorted(float(T) for T in mc.conditions.temperatures)
+        mc_dmus  = sorted(float(d) for d in mc.conditions.delta_mus)
+        if hist_temps != mc_temps or hist_dmus != mc_dmus:
+            raise ValueError(
+                f"condition grid mismatch: histogram has "
+                f"T={hist_temps}, Δμ={hist_dmus}; MCResult has "
+                f"T={mc_temps}, Δμ={mc_dmus}"
+            )
+        chain_shapes, comp_map = mc._bin_probe_shapes()
+        return _fill_histogram_counts(
+            chains=mc.chains,
+            edges=self.edges,
+            comp_map=comp_map,
+            chain_shapes=chain_shapes,
+            transformers=self.transformers,
+            n_walkers=mc.n_walkers,
+            temps=mc.conditions.temperatures,
+            dmus=mc.conditions.delta_mus,
         )
 
     def drop(self, name: str) -> 'HistogramResult':
@@ -1047,9 +1094,6 @@ class HistogramResult:
             n_steps=self.n_steps,
             transformers={k: v for k, v in self.transformers.items()
                           if k != name},
-            transformer_states={
-                key: {k: v for k, v in obs.items() if k != name}
-                for key, obs in self.transformer_states.items()},
             expansion=expansion,
         )
 
