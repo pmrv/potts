@@ -132,21 +132,22 @@ def _normalise_edges(spec) -> np.ndarray:
 
 # ── MC utilities ───────────────────────────────────────────────
 
-def _default_observables(elements: np.ndarray, calc=None) -> Dict[str, Callable]:
+def _default_observables(
+    elements: np.ndarray, calc=None, *, include_volume: bool = True,
+) -> Dict[str, Callable]:
     """Factory for the default observable set."""
 
     def counts(atoms):
         counter = Counter(atoms.symbols)
         return {f'n_{e}': counter.get(e, 0) for e in elements}
 
-    def volume(atoms):
-        return atoms.get_volume()
-
     obs = {
         'energy': lambda atoms: atoms.get_potential_energy(),
         'counts': counts,
-        'volume': volume,
     }
+
+    if include_volume:
+        obs['volume'] = lambda atoms: atoms.get_volume()
 
     if calc is not None and hasattr(calc, 'get_descriptors'):
         def descriptors(atoms):

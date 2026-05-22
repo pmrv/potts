@@ -520,10 +520,13 @@ class EnsembleMC(ABC):
         """Turn self.observables (None, list, or dict) into a callable dict."""
         obs_spec = self.observables
         calc = self.base.calc
+        include_volume = self.minimize is not None
         if obs_spec is None:
-            return _default_observables(self.elements, calc)
+            return _default_observables(
+                self.elements, calc, include_volume=include_volume)
         if isinstance(obs_spec, list):
-            all_defaults = _default_observables(self.elements, calc)
+            all_defaults = _default_observables(
+                self.elements, calc, include_volume=True)
             return {k: all_defaults[k] for k in obs_spec}
         return obs_spec
 
