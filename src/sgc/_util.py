@@ -151,7 +151,7 @@ def _default_observables(
 
     if calc is not None and hasattr(calc, 'get_descriptors'):
         def descriptors(atoms):
-            return atoms.calc.get_descriptors(atoms).sum(axis=0)
+            return atoms.calc.get_descriptors(atoms).mean(axis=0)
         obs['descriptors'] = descriptors
 
     return obs
