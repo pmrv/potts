@@ -344,7 +344,7 @@ class TestRunWalkerASE:
         rng = np.random.default_rng(42)
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1, seed=0)
         beta = 1.0 / (8.617e-5 * 300)
-        s, e, r, n_prop, n_acc = _run_walker(
+        s, e, r, n_prop, n_acc, obs = _run_walker(
             struct, energy, beta, 0.5, rng, 5, sgc._walker_cfg(),
         )
         assert n_prop >= 0

@@ -76,6 +76,56 @@ class TestSnoopCache:
 # ═══════════════════════════════════════════════════════════════
 # MCResult.bin caching
 # ═══════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════
+# Parallel run loop — end-to-end correctness
+# ═══════════════════════════════════════════════════════════════
+class _EMTWithDescriptors(EMT):
+    """EMT with a fake ``get_descriptors`` to exercise the calc-internal
+    observable path in parallel mode."""
+    def get_descriptors(self, atoms):
+        # one descriptor channel per atom: the local atomic number
+        return np.asarray(atoms.numbers, dtype=float).reshape(-1, 1)
+
+
+class TestParallelEndToEnd:
+    def test_parallel_matches_serial_default_observables(self, au4):
+        """Same seed → identical chains for energy / counts / volume,
+        whether the walkers ran in-process or across loky workers.
+        As-completed is order-agnostic on the result write-back because
+        each walker's slot is keyed by (t, d, w)."""
+        kwargs = dict(base=au4, elements=ELEMS, n_walkers=2,
+                      burn_in=0, thin=1, seed=123)
+        serial   = SGCMC(**kwargs, n_workers=1).run(
+            temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
+            n_steps=6, progress=False)
+        parallel = SGCMC(**kwargs, n_workers=2).run(
+            temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
+            n_steps=6, progress=False)
+        for key in ('energy', 'n_Au', 'n_Cu'):
+            np.testing.assert_allclose(
+                serial.get(key), parallel.get(key),
+                err_msg=f"chain mismatch on {key!r}")
+
+    def test_parallel_descriptors_observable(self):
+        """`descriptors` reads ``atoms.calc.get_descriptors`` — under
+        n_workers>1 we strip the live calc on return, so this observable
+        must be evaluated in the worker before the swap.  Regression
+        guard for that fix."""
+        atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 1)
+        atoms.calc = _EMTWithDescriptors()
+        sgc = SGCMC(base=atoms, elements=ELEMS, n_walkers=2,
+                    burn_in=0, thin=1, seed=7, n_workers=2)
+        r = sgc.run(temperatures=300.0, delta_mu=0.5,
+                    n_steps=4, progress=False)
+        # descriptors → ndarray, stored under the single chain key.
+        desc = r.get('descriptors')
+        # 2 walkers × 4 steps concatenated, 1 descriptor channel.
+        assert desc.shape == (8, 1)
+        assert np.all(np.isfinite(desc))
+        # Each entry is mean atomic number → between Cu (29) and Au (79).
+        assert np.all(desc >= 29) and np.all(desc <= 79)
+
+
 class TestBinCache:
 
     def test_second_bin_hits_cache(self, au4):

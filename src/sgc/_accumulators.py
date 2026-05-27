@@ -27,8 +27,21 @@ class _MCAccumulator:
         }
 
     def record(self, t, d, w, E, struct):
-        for obs_name, fn in self.observables.items():
-            val = E if obs_name == 'energy' else fn(struct)
+        """Compute observables on *struct* and store them."""
+        values = {
+            obs_name: (E if obs_name == 'energy' else fn(struct))
+            for obs_name, fn in self.observables.items()
+        }
+        self.record_values(t, d, w, values)
+
+    def record_values(self, t, d, w, values):
+        """Store a pre-computed mapping ``{observable: value}``.
+
+        Used by the parallel run loop, where observables are evaluated
+        in the worker process while the live calculator is still
+        attached.
+        """
+        for obs_name, val in values.items():
             exp = self.expansion[obs_name]
             if exp is None:
                 self._data[obs_name][t][d][w].append(val)
@@ -81,10 +94,22 @@ class _HistogramAccumulator:
         self.counts[key][chain_key][w][idx] += 1
 
     def record(self, t, d, w, E, struct):
+        """Compute observables on *struct* and bin them."""
+        values = {
+            obs_name: (E if obs_name == 'energy' else fn(struct))
+            for obs_name, fn in self.observables.items()
+        }
+        self.record_values(t, d, w, values)
+
+    def record_values(self, t, d, w, values):
+        """Bin a pre-computed mapping ``{observable: value}``.
+
+        Used by the parallel run loop (observables are evaluated in
+        the worker while the live calculator is still attached).
+        """
         key = (float(self.temps[t]), float(self.delta_mus[d]))
         cond_edges = self.edges[key]
-        for obs_name, fn in self.observables.items():
-            val = E if obs_name == 'energy' else fn(struct)
+        for obs_name, val in values.items():
             tr = self.transformers.get(obs_name)
             if tr is not None:
                 val = tr(val)

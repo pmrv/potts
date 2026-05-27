@@ -102,13 +102,25 @@ class _WalkerCfg(NamedTuple):
     min_fmax:    float
     min_steps:   int
     elem_B:      str
+    observables: Optional[dict] = None
+
+
+def _compute_observable_values(observables, struct, energy):
+    """Evaluate every observable on *struct* once (calc must be live).
+
+    'energy' is special-cased to avoid a redundant calc call.
+    """
+    return {
+        name: (energy if name == 'energy' else fn(struct))
+        for name, fn in observables.items()
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
 # Walker inner loop — free function, no access to sampler state
 # ═══════════════════════════════════════════════════════════════
 def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
-                attach_worker_calc=False):
+                attach_worker_calc=False, record_observables=False):
     """Run *n_steps* MC moves for one walker at fixed (β, Δμ).
 
     Self-contained: all state is passed in and returned.  No access to
@@ -169,6 +181,12 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
         if log_a >= 0 or (beta < np.inf and rng.random() < np.exp(log_a)):
             struct, energy = new_struct, energy_after
             n_accepted += 1
+    # Observables must be evaluated while the live calc is still attached
+    # (some observables, e.g. `descriptors`, depend on calc internals that
+    # a SinglePointCalculator does not preserve).
+    obs_values = None
+    if record_observables and cfg.observables is not None:
+        obs_values = _compute_observable_values(cfg.observables, struct, energy)
     if attach_worker_calc:
         # Replace the live calculator with a SinglePointCalculator carrying
         # just the final energy. Pickled return is then ~80 µs instead of
@@ -176,7 +194,7 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
         # Main-proc code can still call .get_potential_energy() on the
         # returned structure.
         struct.calc = SinglePointCalculator(struct, energy=energy)
-    return struct, energy, rng, n_proposed, n_accepted
+    return struct, energy, rng, n_proposed, n_accepted, obs_values
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -457,7 +475,7 @@ class EnsembleMC(ABC):
             energy_before, energy_after, counts_before, counts_after,
             beta, dmu, str(self.elements[1]))
 
-    def _walker_cfg(self):
+    def _walker_cfg(self, observables=None):
         """Build the constants bundle passed to ``_run_walker``."""
         return _WalkerCfg(
             proposal_fns=tuple(self._proposal_fns),
@@ -466,6 +484,7 @@ class EnsembleMC(ABC):
             min_fmax=self.min_fmax,
             min_steps=self.min_steps,
             elem_B=str(self.elements[1]),
+            observables=observables,
         )
 
     def _try_replica_swap(self, t1, d1, t2, d2, w,
@@ -519,14 +538,15 @@ class EnsembleMC(ABC):
         accumulator.  Returns ``(t_acc, t_att, dmu_acc, dmu_att)`` replica-
         exchange counts for this sweep.
         """
-        def _apply(t, d, w, struct, energy, rng, n_proposed_, n_accepted_):
+        def _apply(t, d, w, struct, energy, rng, n_proposed_, n_accepted_,
+                   obs_values):
             rngs[t][d][w] = rng
             structures[t][d][w] = struct
             energies[t, d, w]   = energy
             n_proposed[t, d, w] += n_proposed_
             n_accepted[t, d, w] += n_accepted_
             if record:
-                accumulator.record(t, d, w, energy, struct)
+                accumulator.record_values(t, d, w, obs_values)
 
         if executor is None:
             for t in range(n_temps):
@@ -535,18 +555,24 @@ class EnsembleMC(ABC):
                         _apply(t, d, w, *_run_walker(
                             structures[t][d][w], energies[t, d, w],
                             betas[t], delta_mus[d], rngs[t][d][w],
-                            thin, cfg, attach_worker_calc=False))
+                            thin, cfg,
+                            attach_worker_calc=False,
+                            record_observables=record))
         else:
             # Strip live calc before submit: struct.copy() yields a fresh
             # Atoms with .calc = None, so the live (initialised) calculator
             # is not pickled per call. Workers re-attach the module-global
             # _WORKER_CALC set by _worker_init.
+            # Observables are evaluated in the worker too (while the live
+            # calc is still attached); otherwise observables like
+            # `descriptors` that rely on calc internals would fail because
+            # the returned struct only carries a SinglePointCalculator.
             futures = {
                 executor.submit(_run_walker,
                                 structures[t][d][w].copy(),
                                 energies[t, d, w],
                                 betas[t], delta_mus[d], rngs[t][d][w],
-                                thin, cfg, True): (t, d, w)
+                                thin, cfg, True, record): (t, d, w)
                 for t in range(n_temps)
                 for d in range(n_dmus)
                 for w in range(n_walkers)
@@ -717,8 +743,8 @@ class EnsembleMC(ABC):
         n_walkers = self.n_walkers
 
         executor    = self._make_executor(self.n_workers, self.base.calc)
-        cfg         = self._walker_cfg()
         observables = self._resolve_observables()
+        cfg         = self._walker_cfg(observables=observables)
 
         rngs, rng_swap = self._create_rngs(
             self.seed, n_temps, n_dmus, n_walkers)
