@@ -17,7 +17,7 @@ Design
 
 - **MCResult** — frozen attrs class returned by ``run()``.  Holds every
   recorded observable chain indexed as ``chains[name]`` with shape
-  ``(n_temps, n_dmus, n_walkers, sweeps, ...)``, plus diagnostic methods
+  ``(n_temps, n_dmus, walkers, sweeps, ...)``, plus diagnostic methods
   (autocorrelation time, Gelman-Rubin R-hat, effective sample size).
 
 - **Observables** — a ``dict[str, Callable[[Atoms], Any]]`` mapping names

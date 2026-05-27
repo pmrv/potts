@@ -238,7 +238,7 @@ class EnsembleMC(ABC):
         Template structure with calculator attached (defensively copied).
     elements : tuple[str, str]
         Element symbols ordered (A, B).
-    n_walkers : int
+    walkers : int
         Independent chains per temperature rung.
     observables : dict[str, (Atoms) -> Any] | list[str] | str | None
         Quantities to record.  ``'energy'`` is special-cased.
@@ -258,7 +258,7 @@ class EnsembleMC(ABC):
     elements: Sequence = field(converter=np.asarray)
     burn_in: int = 0
     sweep_size: int = 1
-    n_walkers: int = 4
+    walkers: int = 4
     observables: Optional[Dict[str, Callable] | List[str] | str] = field(
         default=None, converter=_normalise_observables)
     minimize: Optional[str] = None
@@ -334,7 +334,7 @@ class EnsembleMC(ABC):
         struct.calc = self.base.calc
         return struct, struct.get_potential_energy()
 
-    def _init_structures(self, n_temps, n_dmus, n_walkers, elements, rngs,
+    def _init_structures(self, n_temps, n_dmus, walkers, elements, rngs,
                          initial_structures, comp_grid):
         """Populate the walker grid.
 
@@ -344,12 +344,12 @@ class EnsembleMC(ABC):
         own RNG for shuffling.
         """
         structures = []
-        energies   = np.empty((n_temps, n_dmus, n_walkers))
+        energies   = np.empty((n_temps, n_dmus, walkers))
         for t in range(n_temps):
             temp_structs = []
             for d in range(n_dmus):
                 dmu_structs = []
-                for w in range(n_walkers):
+                for w in range(walkers):
                     init = (initial_structures[t][d][w]
                             if initial_structures is not None else None)
                     struct, energy = self._init_walker(
@@ -361,13 +361,13 @@ class EnsembleMC(ABC):
         return structures, energies
 
     # ── shared continuations ───────────────────────────────────
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def resume(
         self,
         result: 'MCResult | HistogramResult',
         sweeps: int = 5000,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'MCResult':
         """
         Continue from final structures; return a fresh :class:`MCResult`.
@@ -384,16 +384,16 @@ class EnsembleMC(ABC):
             burn_in=0,
             progress=progress,
             initial_structures=cp.structures,
-            n_workers=n_workers,
+            workers=workers,
         )
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def resume_histogram(
         self,
         result: 'HistogramResult',
         sweeps: int = 5000,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'HistogramResult':
         """
         Continue a histogram run from *result*'s final structures.
@@ -415,7 +415,7 @@ class EnsembleMC(ABC):
             progress=progress,
             initial_structures=cp.structures,
             accumulator_factory=hist_factory,
-            n_workers=n_workers,
+            workers=workers,
         )
 
     # ── histogram helper ────────────────────────────────────────
@@ -533,7 +533,7 @@ class EnsembleMC(ABC):
     def _mc_sweep(self, sweep_size,
                   betas, delta_mus, structures, energies,
                   rngs, rng_swap, n_accepted, n_proposed,
-                  accumulator, n_temps, n_dmus, n_walkers,
+                  accumulator, n_temps, n_dmus, walkers,
                   executor, cfg, record):
         """One full sweep: *sweep_size* MC moves per walker, then replica exchange.
 
@@ -554,7 +554,7 @@ class EnsembleMC(ABC):
         if executor is None:
             for t in range(n_temps):
                 for d in range(n_dmus):
-                    for w in range(n_walkers):
+                    for w in range(walkers):
                         _apply(t, d, w, *_run_walker(
                             structures[t][d][w], energies[t, d, w],
                             betas[t], delta_mus[d], rngs[t][d][w],
@@ -578,18 +578,18 @@ class EnsembleMC(ABC):
                                 sweep_size, cfg, True, record): (t, d, w)
                 for t in range(n_temps)
                 for d in range(n_dmus)
-                for w in range(n_walkers)
+                for w in range(walkers)
             }
             for fut in as_completed(futures):
                 t, d, w = futures[fut]
                 _apply(t, d, w, *fut.result())
 
         return self._replica_exchange(
-            n_temps, n_dmus, n_walkers,
+            n_temps, n_dmus, walkers,
             betas, delta_mus, structures, energies, rng_swap,
         )
 
-    def _replica_exchange(self, n_temps, n_dmus, n_walkers,
+    def _replica_exchange(self, n_temps, n_dmus, walkers,
                           betas, delta_mus, structures, energies, rng_swap):
         """Attempt replica swaps along T and Δμ ladders.
 
@@ -599,7 +599,7 @@ class EnsembleMC(ABC):
         if n_temps > 1:
             for d in range(n_dmus):
                 for t in range(n_temps - 1):
-                    for w in range(n_walkers):
+                    for w in range(walkers):
                         t_attempts += 1
                         if self._try_replica_swap(
                             t, d, t+1, d, w,
@@ -611,7 +611,7 @@ class EnsembleMC(ABC):
         if n_dmus > 1:
             for t in range(n_temps):
                 for d in range(n_dmus - 1):
-                    for w in range(n_walkers):
+                    for w in range(walkers):
                         dmu_attempts += 1
                         if self._try_replica_swap(
                             t, d, t, d+1, w,
@@ -637,16 +637,16 @@ class EnsembleMC(ABC):
         return obs_spec
 
     @staticmethod
-    def _create_rngs(seed, n_temps, n_dmus, n_walkers):
+    def _create_rngs(seed, n_temps, n_dmus, walkers):
         """Build a deterministic 3-D RNG grid plus a swap RNG."""
         raw_seed = seed if seed is not None else np.random.SeedSequence().entropy
         child_seeds = np.random.SeedSequence(raw_seed).spawn(
-            n_temps * n_dmus * n_walkers + 1)
+            n_temps * n_dmus * walkers + 1)
         rngs = [
             [
                 [np.random.Generator(np.random.MT19937(
-                    child_seeds[(t * n_dmus + d) * n_walkers + w]))
-                 for w in range(n_walkers)]
+                    child_seeds[(t * n_dmus + d) * walkers + w]))
+                 for w in range(walkers)]
                 for d in range(n_dmus)
             ]
             for t in range(n_temps)
@@ -671,18 +671,18 @@ class EnsembleMC(ABC):
         return expansion, chain_keys
 
     @staticmethod
-    def _make_executor(n_workers, calc):
+    def _make_executor(workers, calc):
         """Return a loky executor or None for serial execution.
 
         The calc is shipped once per worker via ``_worker_init`` and
         cached as a module global; subsequent submits never re-pickle it.
         """
-        if n_workers > 1:
+        if workers > 1:
             import os
             from joblib.externals.loky import get_reusable_executor
-            threads_per_worker = max(1, (os.cpu_count() or 1) // n_workers)
+            threads_per_worker = max(1, (os.cpu_count() or 1) // workers)
             return get_reusable_executor(
-                max_workers=n_workers,
+                max_workers=workers,
                 initializer=_worker_init,
                 initargs=(threads_per_worker, calc),
             )
@@ -691,13 +691,13 @@ class EnsembleMC(ABC):
     @staticmethod
     def _package_result(accumulator, n_accepted, n_proposed, structures,
                         temps, delta_mus, elements, comp_grid,
-                        n_temps, n_dmus, n_walkers, sweeps,
+                        n_temps, n_dmus, walkers, sweeps,
                         t_accepts, t_attempts, dmu_accepts, dmu_attempts,
                         expansion):
         """Bundle mutable state into a frozen result object."""
         acceptance_rates = n_accepted / np.maximum(n_proposed, 1)
         final_structures = [
-            [[structures[t][d][w].copy() for w in range(n_walkers)]
+            [[structures[t][d][w].copy() for w in range(walkers)]
              for d in range(n_dmus)]
             for t in range(n_temps)
         ]
@@ -725,7 +725,7 @@ class EnsembleMC(ABC):
             expansion=expansion,
         )
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def _execute(
         self,
         temps: np.ndarray,
@@ -736,7 +736,7 @@ class EnsembleMC(ABC):
         initial_structures: Optional[List[List[List[Any]]]],
         accumulator_factory=None,
         composition: Optional[float] = None,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'MCResult | HistogramResult':
         elements  = self.elements
         sweep_size = self.sweep_size
@@ -744,14 +744,14 @@ class EnsembleMC(ABC):
             betas = np.where(temps > 0, 1.0 / (kB * temps), np.inf)
         n_temps   = len(temps)
         n_dmus    = len(delta_mus)
-        n_walkers = self.n_walkers
+        walkers = self.walkers
 
-        executor    = self._make_executor(n_workers, self.base.calc)
+        executor    = self._make_executor(workers, self.base.calc)
         observables = self._resolve_observables()
         cfg         = self._walker_cfg(observables=observables)
 
         rngs, rng_swap = self._create_rngs(
-            self.seed, n_temps, n_dmus, n_walkers)
+            self.seed, n_temps, n_dmus, walkers)
 
         if composition is not None:
             comp_grid = [[composition] * n_dmus for _ in range(n_temps)]
@@ -762,11 +762,11 @@ class EnsembleMC(ABC):
                 for t in range(n_temps)
             ]
         structures, energies = self._init_structures(
-            n_temps, n_dmus, n_walkers, elements, rngs,
+            n_temps, n_dmus, walkers, elements, rngs,
             initial_structures, comp_grid=comp_grid,
         )
-        n_accepted = np.zeros((n_temps, n_dmus, n_walkers), dtype=np.intp)
-        n_proposed = np.zeros((n_temps, n_dmus, n_walkers), dtype=np.intp)
+        n_accepted = np.zeros((n_temps, n_dmus, walkers), dtype=np.intp)
+        n_proposed = np.zeros((n_temps, n_dmus, walkers), dtype=np.intp)
 
         expansion, chain_keys = self._probe_observables(
             observables, structures[0][0][0], energies[0, 0, 0])
@@ -774,7 +774,7 @@ class EnsembleMC(ABC):
         if accumulator_factory is None:
             accumulator_factory = _MCAccumulator
         accumulator = accumulator_factory(
-            observables, expansion, chain_keys, temps, delta_mus, n_walkers)
+            observables, expansion, chain_keys, temps, delta_mus, walkers)
 
         t_accepts = t_attempts = dmu_accepts = dmu_attempts = 0
         total_sweeps = burn_in + sweeps
@@ -788,7 +788,7 @@ class EnsembleMC(ABC):
                 sweep_size,
                 betas, delta_mus, structures, energies,
                 rngs, rng_swap, n_accepted, n_proposed,
-                accumulator, n_temps, n_dmus, n_walkers,
+                accumulator, n_temps, n_dmus, walkers,
                 executor, cfg,
                 record=(sweep >= burn_in),
             )
@@ -800,7 +800,7 @@ class EnsembleMC(ABC):
         return self._package_result(
             accumulator, n_accepted, n_proposed, structures,
             temps, delta_mus, elements, comp_grid,
-            n_temps, n_dmus, n_walkers, sweeps,
+            n_temps, n_dmus, walkers, sweeps,
             t_accepts, t_attempts, dmu_accepts, dmu_attempts,
             expansion=expansion,
         )
@@ -856,14 +856,14 @@ class SGCMC(EnsembleMC):
             return (_propose_pair_swap_fn, _propose_transmutation_fn)
         return (_propose_transmutation_fn,)
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         delta_mu: float | list[float] | npt.NDArray[float],
         sweeps: int = 5000,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'MCResult':
         """
         Execute a SGC-MC simulation.  Returns a frozen :class:`MCResult`.
@@ -877,7 +877,7 @@ class SGCMC(EnsembleMC):
         delta_mu     : Δμ = μ_B − μ_A (eV), scalar or sequence.
         sweeps       : Production sweeps per walker (excluding burn-in).
         progress     : Show tqdm bar.
-        n_workers    : Worker processes for parallel walker dispatch.
+        workers    : Worker processes for parallel walker dispatch.
                        1 = serial.  Excluded from the cache key (this
                        knob changes wall-time but not the chain).
         """
@@ -890,10 +890,10 @@ class SGCMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
-            n_workers=n_workers,
+            workers=workers,
         )
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -902,7 +902,7 @@ class SGCMC(EnsembleMC):
         sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'HistogramResult':
         """Run SGC-MC and accumulate samples into histograms in-flight."""
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -915,7 +915,7 @@ class SGCMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
-            n_workers=n_workers,
+            workers=workers,
         )
 
 
@@ -950,13 +950,13 @@ class CanonicalMC(EnsembleMC):
     def _proposal_fns(self):
         return (_propose_pair_swap_fn,)
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         sweeps: int = 5000,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'MCResult':
         """
         Execute a canonical MC simulation.  Returns a frozen :class:`MCResult`.
@@ -966,7 +966,7 @@ class CanonicalMC(EnsembleMC):
         temperatures : float or sequence (K).
         sweeps       : Production sweeps per walker (excluding burn-in).
         progress     : Show tqdm bar.
-        n_workers    : Worker processes for parallel walker dispatch.
+        workers    : Worker processes for parallel walker dispatch.
                        1 = serial.  Excluded from the cache key.
         """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -978,10 +978,10 @@ class CanonicalMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             composition=self.composition,
-            n_workers=n_workers,
+            workers=workers,
         )
 
-    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
+    @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -989,7 +989,7 @@ class CanonicalMC(EnsembleMC):
         sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
-        n_workers: int = 1,
+        workers: int = 1,
     ) -> 'HistogramResult':
         """Run canonical MC and accumulate samples into histograms in-flight."""
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -1002,5 +1002,5 @@ class CanonicalMC(EnsembleMC):
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
             composition=self.composition,
-            n_workers=n_workers,
+            workers=workers,
         )

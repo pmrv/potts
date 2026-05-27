@@ -70,7 +70,7 @@ def _result_stem(calc_path, structure_path, temperatures, delta_mus=None,
 _sampler_opts = [
     click.option('--calc',       required=True, metavar='PATH',
                  help='Pickled ASE calculator.'),
-    click.option('--n-walkers',  default=4,     show_default=True,
+    click.option('--walkers',  default=4,     show_default=True,
                  help='Independent walkers per grid point.'),
     click.option('--burn-in',    default=0,     show_default=True,
                  help='Steps discarded at the start.'),
@@ -93,7 +93,7 @@ _sampler_opts = [
                  help='Relaxation convergence force (eV/Å).'),
     click.option('--min-steps',  default=100,   show_default=True,
                  help='Max relaxation steps.'),
-    click.option('--n-workers',  default=1,     show_default=True,
+    click.option('--workers',  default=1,     show_default=True,
                  help='Worker processes for parallel move evaluation.  '
                       '1 = serial.  >1 uses joblib loky process pool.'),
     click.option('--seed',       default=None,  type=int,
@@ -125,7 +125,7 @@ def _print_settings(**kwargs):
 # ── epoch accumulation helper ──────────────────────────────
 
 def _run_epochs(sampler, first_result, epochs, bins, sweeps, outdir, stem,
-                progress, n_workers=1):
+                progress, workers=1):
     """Save per-epoch results and accumulate a HistogramResult.
 
     When ``epochs == 1`` the raw :class:`MCResult` is saved as
@@ -144,7 +144,7 @@ def _run_epochs(sampler, first_result, epochs, bins, sweeps, outdir, stem,
     for epoch in range(2, epochs + 1):
         click.echo(f"Epoch {epoch}/{epochs}")
         result = sampler.resume(result, sweeps=sweeps, progress=progress,
-                                n_workers=n_workers)
+                                workers=workers)
         _save(result, os.path.join(outdir, f"{stem}_epoch_{epoch:03d}.pkl"))
         hist = hist.combine(result.bin(hist.edges))
     _save(hist, os.path.join(outdir, f"{stem}.pkl"))
@@ -196,8 +196,8 @@ def cli(ctx, cache_dir):
 @_add_options(_sampler_opts)
 def run_sgc(structure, temperatures, dmu, elements, pair_swap,
             n_grid, snoop_temp,
-            calc, n_walkers, burn_in, sweep_size, sweeps, epochs, bins,
-            minimize, min_fmax, min_steps, n_workers, seed,
+            calc, walkers, burn_in, sweep_size, sweeps, epochs, bins,
+            minimize, min_fmax, min_steps, workers, seed,
             outdir, progress):
     """Run a semi-grand canonical MC simulation.
 
@@ -235,7 +235,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         temperatures=list(temperatures),
         delta_mu=delta_mus,
         pair_swap=pair_swap,
-        n_walkers=n_walkers,
+        walkers=walkers,
         sweeps=sweeps,
         burn_in=burn_in,
         sweep_size=sweep_size,
@@ -244,7 +244,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         minimize=minimize,
         min_fmax=min_fmax,
         min_steps=min_steps,
-        n_workers=n_workers,
+        workers=workers,
         seed=seed,
         outdir=outdir,
     )
@@ -253,7 +253,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         elements=elems,
         burn_in=burn_in,
         sweep_size=sweep_size,
-        n_walkers=n_walkers,
+        walkers=walkers,
         minimize=minimize,
         min_fmax=min_fmax,
         min_steps=min_steps,
@@ -266,10 +266,10 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         delta_mu=delta_mus,
         sweeps=sweeps,
         progress=progress,
-        n_workers=n_workers,
+        workers=workers,
     )
     _run_epochs(sampler, first, epochs, bins, sweeps, outdir, stem, progress,
-                n_workers=n_workers)
+                workers=workers)
 
 # ── run-cmc ───────────────────────────────────────────────
 
@@ -283,8 +283,8 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
               help='Comma-separated element pair "A,B".')
 @_add_options(_sampler_opts)
 def run_cmc(structure, temperatures, composition, elements,
-            calc, n_walkers, burn_in, sweep_size, sweeps, epochs, bins,
-            minimize, min_fmax, min_steps, n_workers, seed,
+            calc, walkers, burn_in, sweep_size, sweeps, epochs, bins,
+            minimize, min_fmax, min_steps, workers, seed,
             outdir, progress):
     """Run a canonical MC simulation (fixed composition)."""
     atoms = _load_structure(structure)
@@ -299,7 +299,7 @@ def run_cmc(structure, temperatures, composition, elements,
         elements=elements,
         temperatures=list(temperatures),
         composition=composition,
-        n_walkers=n_walkers,
+        walkers=walkers,
         sweeps=sweeps,
         burn_in=burn_in,
         sweep_size=sweep_size,
@@ -308,7 +308,7 @@ def run_cmc(structure, temperatures, composition, elements,
         minimize=minimize,
         min_fmax=min_fmax,
         min_steps=min_steps,
-        n_workers=n_workers,
+        workers=workers,
         seed=seed,
         outdir=outdir,
     )
@@ -317,7 +317,7 @@ def run_cmc(structure, temperatures, composition, elements,
         elements=elems,
         burn_in=burn_in,
         sweep_size=sweep_size,
-        n_walkers=n_walkers,
+        walkers=walkers,
         minimize=minimize,
         min_fmax=min_fmax,
         min_steps=min_steps,
@@ -328,10 +328,10 @@ def run_cmc(structure, temperatures, composition, elements,
         temperatures=list(temperatures),
         sweeps=sweeps,
         progress=progress,
-        n_workers=n_workers,
+        workers=workers,
     )
     _run_epochs(sampler, first, epochs, bins, sweeps, outdir, stem, progress,
-                n_workers=n_workers)
+                workers=workers)
 
 # ── resume ────────────────────────────────────────────────
 
@@ -341,13 +341,13 @@ def run_cmc(structure, temperatures, composition, elements,
 @click.option('--calc',        required=True, metavar='PATH',
               help='Pickled ASE calculator.')
 @click.option('--sweeps',     default=500,  show_default=True)
-@click.option('--n-workers',  default=1,    show_default=True,
+@click.option('--workers',  default=1,    show_default=True,
               help='Worker processes for parallel walker dispatch. '
                    '1 = serial.  Excluded from the cache key.')
 @click.option('--outdir', '-o', default='results', show_default=True,
               help='Output directory for result pickles.')
 @click.option('--progress/--no-progress', default=True)
-def resume(result_file, structure, calc, sweeps, n_workers, outdir, progress):
+def resume(result_file, structure, calc, sweeps, workers, outdir, progress):
     """Continue from a previous result's checkpoint structures."""
     atoms = _load_structure(structure)
     atoms.calc = _load_calc(calc)
@@ -363,16 +363,16 @@ def resume(result_file, structure, calc, sweeps, n_workers, outdir, progress):
         result=result_file,
         structure=structure,
         sweeps=sweeps,
-        n_workers=n_workers,
+        workers=workers,
         outdir=outdir,
     )
     sampler = SGCMC(
         base=atoms,
         elements=cond.elements.tolist(),
-        n_walkers=prev.n_walkers,
+        walkers=prev.walkers,
     )
     continuation = sampler.resume(prev, sweeps=sweeps, progress=progress,
-                                  n_workers=n_workers)
+                                  workers=workers)
     combined = prev.combine(continuation)
     _save(combined, outpath)
 

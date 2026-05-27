@@ -34,7 +34,7 @@ sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=7)
 sampler = SGCMC(
     base=atoms,
     elements=("Au", "Cu"),
-    n_walkers=4,
+    walkers=4,
     burn_in=200,
     thin=5,
     seed=42,
@@ -76,7 +76,7 @@ where `dn_B` is the change in the count of element B.
 sampler = SGCMC(
     base=atoms,
     elements=("Au", "Cu"),
-    n_walkers=4,
+    walkers=4,
     burn_in=500,
     thin=5,
     pair_swap=True,        # Kawasaki swaps alongside transmutations
@@ -98,7 +98,7 @@ B-fraction is exactly conserved throughout.
 sampler = CanonicalMC(
     base=atoms,
     elements=("Au", "Cu"),
-    n_walkers=4,
+    walkers=4,
     burn_in=500,
     thin=5,
     composition=0.25,   # B-fraction, required
@@ -117,7 +117,7 @@ log alpha = (beta_i - beta_j) * (E_i - E_j)
             + (n_Bi - n_Bj) * (beta_j * dmu_j - beta_i * dmu_i)
 ```
 
-A run with `temperatures=[300, 600, 1200]` and `n_walkers=4` maintains
+A run with `temperatures=[300, 600, 1200]` and `walkers=4` maintains
 3 x 4 = 12 live structures simultaneously. High-temperature rungs lower
 barriers and feed decorrelated configurations to the target rung via
 accepted swaps.
@@ -152,7 +152,7 @@ Returned by `run()`. Holds every recorded sample.
 result.get("energy")                          # flat 1-D array
 result.get("energy", T=600)                   # specific temperature
 result.get("energy", walker=0)                # specific walker
-result.get("energy", flat=False)              # shape (n_walkers, n_steps)
+result.get("energy", flat=False)              # shape (walkers, n_steps)
 result.get("energy", auto_thin=True)          # thinned by tau
 
 result.autocorrelation_time()                 # per-walker tau
@@ -164,7 +164,7 @@ result.summary()                              # formatted text summary
 ```
 
 Chain data is stored as `result.chains[name]` with shape
-`(n_temps, n_dmus, n_walkers, n_steps, ...)`.
+`(n_temps, n_dmus, walkers, n_steps, ...)`.
 
 **Combining runs:**
 
@@ -255,7 +255,7 @@ The `sgc` command provides three subcommands:
 ```bash
 # Semi-grand canonical
 sgc run structure.xyz --elements Au,Cu -T 600 -T 1200 \
-    --calc calculator.pkl --n-steps 5000 --n-walkers 4
+    --calc calculator.pkl --n-steps 5000 --walkers 4
 
 # Canonical (fixed composition)
 sgc run-cmc structure.xyz --elements Au,Cu -T 600 \
@@ -277,14 +277,14 @@ Run `sgc run --help` for all options.
 |-----------|---------|-------------|
 | `base` | *required* | ASE Atoms with calculator attached |
 | `elements` | *required* | `(A, B)` element pair |
-| `n_walkers` | 4 | Independent chains per grid point |
+| `walkers` | 4 | Independent chains per grid point |
 | `burn_in` | 0 | Sweeps discarded before recording |
 | `thin` | 1 | MC moves per sweep |
 | `minimize` | None | `"full"`, `"volume"`, or None |
 | `min_fmax` | 0.01 | Relaxation force convergence (eV/A) |
 | `min_steps` | 100 | Max relaxation steps |
 | `seed` | None | RNG seed for reproducibility |
-| `n_workers` | 1 | Worker processes (>1 uses joblib loky) |
+| `workers` | 1 | Worker processes (>1 uses joblib loky) |
 | `pair_swap` | True | Kawasaki swaps (SGCMC only) |
 | `snoop_result` | None | `SnoopResult` for composition seeding (SGCMC only) |
 | `composition` | *required* | B-fraction (CanonicalMC only) |

@@ -27,9 +27,9 @@ print("\n=== SGCMC.run ===")
 sgc = SGCMC(
     base=atoms,
     elements=("Au", "Cu"),
-    n_walkers=2,
+    walkers=2,
     burn_in=5,
-    thin=1,
+    sweep_size=1,
     seed=42,
     pair_swap=True,
     snoop_result=sp,
@@ -37,7 +37,7 @@ sgc = SGCMC(
 result = sgc.run(
     temperatures=[600, 1200],
     delta_mu=sp.delta_mus[:2],
-    n_steps=20,
+    sweeps=20,
     progress=False,
 )
 print(result)
@@ -62,10 +62,10 @@ assert len(df) > 0
 
 # ── 3. resume ─────────────────────────────────────────────
 print("\n=== resume ===")
-r2 = sgc.resume(result, n_steps=10, progress=False)
+r2 = sgc.resume(result, sweeps=10, progress=False)
 combined = result.combine(r2)
-print(f"  combined n_steps: {combined.n_steps}")
-assert combined.n_steps == result.n_steps + r2.n_steps
+print(f"  combined sweeps: {combined.sweeps}")
+assert combined.sweeps == result.sweeps + r2.sweeps
 
 # ── 4. bin → HistogramResult ──────────────────────────────
 print("\n=== bin (MCResult → HistogramResult) ===")
@@ -81,13 +81,13 @@ print("\n=== CanonicalMC.run ===")
 cmc = CanonicalMC(
     base=atoms,
     elements=("Au", "Cu"),
-    n_walkers=2,
+    walkers=2,
     burn_in=5,
-    thin=1,
+    sweep_size=1,
     seed=7,
     composition=0.25,
 )
-cmc_result = cmc.run(temperatures=[600], n_steps=20, progress=False)
+cmc_result = cmc.run(temperatures=[600], sweeps=20, progress=False)
 print(cmc_result)
 E_cmc = cmc_result.get("energy")
 assert E_cmc.shape[0] > 0

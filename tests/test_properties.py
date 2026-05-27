@@ -42,11 +42,11 @@ def conditions_st(n_temps=None, n_dmus=None):
     return build()
 
 
-def checkpoint_st(n_temps=None, n_dmus=None, n_walkers=None):
+def checkpoint_st(n_temps=None, n_dmus=None, walkers=None):
     @st.composite
     def build(draw):
         cond = draw(conditions_st(n_temps, n_dmus))
-        nw = draw(st.just(n_walkers) if n_walkers else small_ints)
+        nw = draw(st.just(walkers) if walkers else small_ints)
         structs = [[[None for _ in range(nw)]
                     for _ in range(cond.n_dmus)]
                    for _ in range(cond.n_temps)]
@@ -187,9 +187,9 @@ class TestMCResultProperties:
     @settings(max_examples=20, deadline=5000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_get_flat_length(self, result):
-        """Flat get returns n_walkers * sweeps samples."""
+        """Flat get returns walkers * sweeps samples."""
         E = result.get('energy')
-        n_w = result.n_walkers
+        n_w = result.walkers
         n_s = result.sweeps
         assert len(E) == n_w * n_s
 
@@ -198,7 +198,7 @@ class TestMCResultProperties:
               suppress_health_check=[HealthCheck.too_slow])
     def test_get_per_walker_shape(self, result):
         E = result.get('energy', flat=False)
-        assert E.shape == (result.n_walkers, result.sweeps)
+        assert E.shape == (result.walkers, result.sweeps)
 
     @given(result=mcresult_st())
     @settings(max_examples=20, deadline=5000,
@@ -221,7 +221,7 @@ class TestMCResultProperties:
     def test_effective_sample_size_finite(self, result):
         assume(result.sweeps >= 10)
         neff = result.effective_sample_size('energy')
-        assert neff.shape == (result.n_walkers,)
+        assert neff.shape == (result.walkers,)
         assert np.all(np.isfinite(neff))
 
     @given(result=mcresult_st())
@@ -320,11 +320,11 @@ class TestBinProperties:
     @settings(max_examples=15, deadline=10000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_bin_total_counts_equals_samples(self, result, n_bins):
-        """Total histogram counts must equal n_walkers * sweeps."""
+        """Total histogram counts must equal walkers * sweeps."""
         h = result.bin(n_bins)
         for key in h.counts:
             total = sum(c.sum() for c in h.counts[key]['energy'])
-            assert total == result.n_walkers * result.sweeps
+            assert total == result.walkers * result.sweeps
 
     @given(result=mcresult_st(max_temps=2, max_dmus=2),
            n_bins=st.integers(2, 20))
@@ -345,7 +345,7 @@ class TestBinProperties:
         h = result.bin(n_bins)
         _, cnt_all = h.get('energy')
         per_walker = sum(h.get('energy', walker=w)[1]
-                         for w in range(result.n_walkers))
+                         for w in range(result.walkers))
         np.testing.assert_array_equal(cnt_all, per_walker)
 
     @given(result=mcresult_st(max_temps=1, max_dmus=1, max_walkers=2,
@@ -461,6 +461,6 @@ class TestTableProperties:
         df = result.table(['energy'], auto_thin=False)
         n_t = result.conditions.n_temps
         n_d = result.conditions.n_dmus
-        n_w = result.n_walkers
+        n_w = result.walkers
         n_s = result.sweeps
         assert len(df) == n_t * n_d * n_w * n_s

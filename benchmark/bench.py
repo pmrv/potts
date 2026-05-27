@@ -106,7 +106,7 @@ def bench_run_sgcmc(profile=False):
     sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=3)
     sampler = SGCMC(
         base=atoms, elements=("Au", "Cu"),
-        n_walkers=2, burn_in=50, thin=5, seed=0, snoop_result=sp,
+        walkers=2, burn_in=50, thin=5, seed=0, snoop_result=sp,
     )
 
     def go():
@@ -121,7 +121,7 @@ def bench_run_cmc(profile=False):
     atoms = _atoms()
     sampler = CanonicalMC(
         base=atoms, elements=("Au", "Cu"),
-        n_walkers=2, burn_in=50, thin=5, seed=0,
+        walkers=2, burn_in=50, thin=5, seed=0,
         composition=0.5,
     )
 
@@ -136,7 +136,7 @@ def bench_bin(profile=False):
     atoms = _atoms()
     sampler = SGCMC(
         base=atoms, elements=("Au", "Cu"),
-        n_walkers=4, burn_in=0, thin=1, seed=0,
+        walkers=4, burn_in=0, thin=1, seed=0,
     )
     result = sampler.run(temperatures=800, delta_mu=0.0,
                          n_steps=1000, progress=False)
@@ -149,7 +149,7 @@ def bench_table(profile=False):
     atoms = _atoms()
     sampler = SGCMC(
         base=atoms, elements=("Au", "Cu"),
-        n_walkers=4, burn_in=0, thin=1, seed=0,
+        walkers=4, burn_in=0, thin=1, seed=0,
         observables=["energy", "counts"],
     )
     result = sampler.run(temperatures=[600, 1200],

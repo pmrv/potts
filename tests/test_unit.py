@@ -23,15 +23,15 @@ def _conditions(n_temps=1, n_dmus=1):
     return Conditions(temps, dmus, comps, np.array(['Au', 'Pt']))
 
 
-def _checkpoint(n_temps=1, n_dmus=1, n_walkers=2):
+def _checkpoint(n_temps=1, n_dmus=1, walkers=2):
     cond = _conditions(n_temps, n_dmus)
-    structs = [[[None for _ in range(n_walkers)]
+    structs = [[[None for _ in range(walkers)]
                 for _ in range(n_dmus)]
                for _ in range(n_temps)]
     return Checkpoint(cond, structs)
 
 
-def _flat_chains(obs_dict, n_walkers=2):
+def _flat_chains(obs_dict, walkers=2):
     """Build flat chains {name: ndarray(1,1,nW,nS)} from {name: [[w0], [w1]]}."""
     result = {}
     for name, walker_lists in obs_dict.items():
@@ -40,18 +40,18 @@ def _flat_chains(obs_dict, n_walkers=2):
     return result
 
 
-def _mcresult(n_temps=1, n_dmus=1, n_walkers=2, n_samples=20, seed=0):
+def _mcresult(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0):
     """Synthetic MCResult with random energy chains."""
     rng = np.random.default_rng(seed)
     chains = {
-        'energy': rng.normal(size=(n_temps, n_dmus, n_walkers, n_samples)),
-        'n_Au':   rng.integers(0, 10, size=(n_temps, n_dmus, n_walkers, n_samples)).astype(float),
+        'energy': rng.normal(size=(n_temps, n_dmus, walkers, n_samples)),
+        'n_Au':   rng.integers(0, 10, size=(n_temps, n_dmus, walkers, n_samples)).astype(float),
     }
     return MCResult(
         chains=chains,
-        acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
+        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
-        checkpoint=_checkpoint(n_temps, n_dmus, n_walkers),
+        checkpoint=_checkpoint(n_temps, n_dmus, walkers),
         sweeps=n_samples,
     )
 
@@ -74,9 +74,9 @@ class TestConditions:
 
 
 class TestCheckpoint:
-    def test_n_walkers(self):
+    def test_walkers(self):
         cp = _checkpoint(2, 3, 4)
-        assert cp.n_walkers == 4
+        assert cp.walkers == 4
 
     def test_repr(self):
         r = repr(_checkpoint(2, 3, 4))
@@ -94,17 +94,17 @@ class TestMCResult:
         assert 'n_Au' in r.observable_names
 
     def test_get_shape(self):
-        r = _mcresult(n_walkers=3, n_samples=15)
+        r = _mcresult(walkers=3, n_samples=15)
         E = r.get('energy')
         assert E.shape == (3 * 15,)  # flat
 
     def test_get_per_walker(self):
-        r = _mcresult(n_walkers=3, n_samples=15)
+        r = _mcresult(walkers=3, n_samples=15)
         E = r.get('energy', flat=False)
         assert E.shape == (3, 15)
 
     def test_get_specific_walker(self):
-        r = _mcresult(n_walkers=3, n_samples=15)
+        r = _mcresult(walkers=3, n_samples=15)
         E = r.get('energy', walker=1)
         assert E.shape == (15,)
 
@@ -158,7 +158,7 @@ class TestMCResult:
         assert 'MCResult' in repr(r)
 
     def test_pickle_round_trip(self):
-        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=3, n_samples=15)
+        r = _mcresult(n_temps=2, n_dmus=2, walkers=3, n_samples=15)
         r2 = pickle.loads(pickle.dumps(r))
         assert r2.sweeps == r.sweeps
         assert r2.observable_names == r.observable_names
@@ -166,7 +166,7 @@ class TestMCResult:
         np.testing.assert_array_equal(r2.chains['energy'], r.chains['energy'])
 
     def test_auto_thin(self):
-        r = _mcresult(n_walkers=2, n_samples=100)
+        r = _mcresult(walkers=2, n_samples=100)
         E_raw = r.get('energy')
         E_thin = r.get('energy', auto_thin=True)
         assert len(E_thin) <= len(E_raw)
@@ -184,29 +184,29 @@ class TestMCResult:
 
 class TestDiagnostics:
     def test_autocorrelation_time_shape(self):
-        r = _mcresult(n_walkers=3, n_samples=50)
+        r = _mcresult(walkers=3, n_samples=50)
         tau = r.autocorrelation_time('energy')
         assert tau.shape == (3,)
         assert np.all(np.isfinite(tau))
 
     def test_gelman_rubin_near_one_for_iid(self):
         # IID samples from same distribution → R̂ ≈ 1
-        r = _mcresult(n_walkers=4, n_samples=200, seed=42)
+        r = _mcresult(walkers=4, n_samples=200, seed=42)
         rhat = r.gelman_rubin('energy')
         assert 0.8 < rhat < 1.3
 
     def test_gelman_rubin_needs_two_walkers(self):
-        r = _mcresult(n_walkers=1)
+        r = _mcresult(walkers=1)
         with pytest.raises(ValueError):
             r.gelman_rubin()
 
     def test_effective_sample_size_shape(self):
-        r = _mcresult(n_walkers=3, n_samples=50)
+        r = _mcresult(walkers=3, n_samples=50)
         neff = r.effective_sample_size('energy')
         assert neff.shape == (3,)
 
     def test_table(self):
-        r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=2, walkers=2, n_samples=10)
         df = r.table(['energy'])
         assert 'temperature' in df.columns
         assert 'energy' in df.columns
@@ -227,7 +227,7 @@ class TestBin:
 
     def test_bin_counts_sum_to_samples(self):
         nw, ns = 2, 30
-        r = _mcresult(n_walkers=nw, n_samples=ns)
+        r = _mcresult(walkers=nw, n_samples=ns)
         h = r.bin(10)
         key = next(iter(h.counts))
         total = sum(c.sum() for c in h.counts[key]['energy'])
@@ -424,13 +424,13 @@ class TestTauStride:
 
 class TestGetAutoThin:
     def test_auto_thin_specific_walker(self):
-        r = _mcresult(n_walkers=3, n_samples=100)
+        r = _mcresult(walkers=3, n_samples=100)
         E_raw = r.get('energy', walker=1)
         E_thin = r.get('energy', walker=1, auto_thin=True)
         assert len(E_thin) <= len(E_raw)
 
     def test_auto_thin_flat_false(self):
-        r = _mcresult(n_walkers=3, n_samples=100)
+        r = _mcresult(walkers=3, n_samples=100)
         E = r.get('energy', auto_thin=True, flat=False)
         assert E.ndim == 2
         assert E.shape[0] == 3
@@ -481,7 +481,7 @@ class TestFilterConditionIndices:
 
 class TestTable:
     def test_table_default_names(self):
-        r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=2, walkers=2, n_samples=10)
         df = r.table()
         assert 'energy' in df.columns
         assert 'n_Au' in df.columns
@@ -491,19 +491,19 @@ class TestTable:
         assert 'step' in df.columns
 
     def test_table_filter_temperature(self):
-        r = _mcresult(n_temps=2, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=2, walkers=2, n_samples=10)
         T0 = r.conditions.temperatures[0]
         df = r.table(['energy'], T=T0)
         assert all(df['temperature'] == T0)
 
     def test_table_filter_dmu(self):
-        r = _mcresult(n_temps=1, n_dmus=3, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=1, n_dmus=3, walkers=2, n_samples=10)
         dmu0 = r.conditions.delta_mus[0]
         df = r.table(['energy'], dmu=dmu0)
         assert all(np.isclose(df['delta_mu'], dmu0))
 
     def test_table_filter_both(self):
-        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=2, n_dmus=2, walkers=2, n_samples=10)
         T1 = r.conditions.temperatures[1]
         dmu1 = r.conditions.delta_mus[1]
         df = r.table(['energy'], T=T1, dmu=dmu1)
@@ -511,7 +511,7 @@ class TestTable:
         assert all(np.isclose(df['delta_mu'], dmu1))
 
     def test_table_no_auto_thin(self):
-        r = _mcresult(n_walkers=2, n_samples=10)
+        r = _mcresult(walkers=2, n_samples=10)
         df = r.table(['energy'], auto_thin=False)
         assert len(df) == 2 * 10
 
@@ -521,7 +521,7 @@ class TestTable:
         assert len(df) == 0
 
     def test_table_multiple_temperatures(self):
-        r = _mcresult(n_temps=3, n_walkers=2, n_samples=10)
+        r = _mcresult(n_temps=3, walkers=2, n_samples=10)
         ts = r.conditions.temperatures[:2].tolist()
         df = r.table(['energy'], T=ts)
         assert set(df['temperature'].unique()) == set(ts)
@@ -542,19 +542,19 @@ class TestDiagnosticEdges:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=20,
         )
         assert r.gelman_rubin('energy') == np.inf
 
     def test_summary_with_tempering(self):
-        r = _mcresult(n_temps=2, n_dmus=2, n_walkers=2, n_samples=50)
+        r = _mcresult(n_temps=2, n_dmus=2, walkers=2, n_samples=50)
         s = r.summary()
         assert 'swap' in s.lower()
 
     def test_summary_single_walker(self):
         # summary should work even if gelman_rubin fails
-        r = _mcresult(n_walkers=1, n_samples=50)
+        r = _mcresult(walkers=1, n_samples=50)
         s = r.summary()
         assert 'Steps' in s
 
@@ -583,7 +583,7 @@ class TestBinAdvanced:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=10,
         )
         h = r.bin(5)
@@ -602,7 +602,7 @@ class TestBinAdvanced:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=20,
         )
         h = r.bin(8)
@@ -663,7 +663,7 @@ class TestHistogramResultEdges:
             edges=edge_dict,
             acceptance_rates=np.zeros((1, 1, 1)),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=1),
+            checkpoint=_checkpoint(walkers=1),
             sweeps=0,
         )
         assert np.isnan(h.mean('energy'))
@@ -739,7 +739,7 @@ class TestTableEdges:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=10,
         )
         df = r.table(['energy', 'vec'], auto_thin=False)
@@ -757,7 +757,7 @@ class TestDiagnosticEdges2:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=0,
         )
         with pytest.raises(ValueError, match="No production"):
@@ -765,7 +765,7 @@ class TestDiagnosticEdges2:
 
     def test_summary_diagnostics_in_output(self):
         # With enough walkers and samples, summary includes R-hat, tau, N_eff
-        r = _mcresult(n_walkers=3, n_samples=100)
+        r = _mcresult(walkers=3, n_samples=100)
         s = r.summary()
         assert 'R̂' in s
         assert 'τ' in s
@@ -783,7 +783,7 @@ class TestBinEdgeCases:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=10,
         )
         h = r.bin(5)
@@ -804,7 +804,7 @@ class TestBinEdgeCases:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=15,
         )
         edges = {
@@ -830,7 +830,7 @@ class TestSummaryDiagnostics:
             chains=chains,
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=1,
         )
         s = r.summary()
@@ -860,14 +860,14 @@ class TestCombineStats:
 # _MCAccumulator
 # ═══════════════════════════════════════════════════════════════
 class TestMCAccumulator:
-    def _make(self, n_walkers=2):
+    def _make(self, walkers=2):
         observables = {'energy': lambda s: s, 'n_Au': lambda s: 3}
         expansion = {'energy': None, 'n_Au': None}
         chain_keys = ['energy', 'n_Au']
         temps = np.array([300.0])
         dmus = np.array([0.0])
         return _MCAccumulator(observables, expansion, chain_keys,
-                              temps, dmus, n_walkers)
+                              temps, dmus, walkers)
 
     def test_init_creates_empty_chains(self):
         acc = self._make()
@@ -904,7 +904,7 @@ class TestMCAccumulator:
         result = acc.build(
             acceptance_rates=np.array([[[0.5, 0.5]]]),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=2),
+            checkpoint=_checkpoint(walkers=2),
             sweeps=1,
         )
         assert isinstance(result, MCResult)
@@ -915,7 +915,7 @@ class TestMCAccumulator:
 # _HistogramAccumulator
 # ═══════════════════════════════════════════════════════════════
 class TestHistogramAccumulator:
-    def _make(self, n_walkers=1):
+    def _make(self, walkers=1):
         observables = {'energy': lambda s: s}
         expansion = {'energy': None}
         chain_keys = ['energy']
@@ -924,7 +924,7 @@ class TestHistogramAccumulator:
         edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
         return _HistogramAccumulator(
             observables, expansion, chain_keys,
-            temps, dmus, n_walkers, edges, transformers={})
+            temps, dmus, walkers, edges, transformers={})
 
     def test_init_creates_zero_counts(self):
         acc = self._make()
@@ -1021,7 +1021,7 @@ class TestHistogramAccumulator:
         result = acc.build(
             acceptance_rates=np.array([[[0.5]]]),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=_checkpoint(n_walkers=1),
+            checkpoint=_checkpoint(walkers=1),
             sweeps=1,
         )
         assert isinstance(result, HistogramResult)
@@ -1030,32 +1030,32 @@ class TestHistogramAccumulator:
 # ═══════════════════════════════════════════════════════════════
 # HistogramResult extended tests
 # ═══════════════════════════════════════════════════════════════
-def _hist_result(n_walkers=2, n_bins=10):
+def _hist_result(walkers=2, n_bins=10):
     """Build a minimal HistogramResult for testing."""
     key = (300.0, 0.0)
     edges = {key: {'energy': np.linspace(0, 10, n_bins + 1)}}
     counts = {key: {'energy': [np.ones(n_bins, dtype=np.int64)
-                                for _ in range(n_walkers)]}}
+                                for _ in range(walkers)]}}
     return HistogramResult(
         counts=counts,
         edges=edges,
-        acceptance_rates=np.array([[[0.5] * n_walkers]]),
+        acceptance_rates=np.array([[[0.5] * walkers]]),
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-        checkpoint=_checkpoint(n_walkers=n_walkers),
+        checkpoint=_checkpoint(walkers=walkers),
         sweeps=100,
     )
 
 
 class TestHistogramResultExtended:
     def test_get_specific_walker(self):
-        hr = _hist_result(n_walkers=2, n_bins=5)
+        hr = _hist_result(walkers=2, n_bins=5)
         centers, cnt = hr.get('energy', walker=0)
         assert centers.shape == (5,)
         assert cnt.shape == (5,)
         np.testing.assert_array_equal(cnt, 1)
 
     def test_get_sums_walkers(self):
-        hr = _hist_result(n_walkers=3, n_bins=5)
+        hr = _hist_result(walkers=3, n_bins=5)
         _, cnt = hr.get('energy')
         np.testing.assert_array_equal(cnt, 3)
 
@@ -1073,8 +1073,8 @@ class TestHistogramResultExtended:
         assert 'energy' in s
 
     def test_combine_sums_counts(self):
-        a = _hist_result(n_walkers=1, n_bins=5)
-        b = _hist_result(n_walkers=1, n_bins=5)
+        a = _hist_result(walkers=1, n_bins=5)
+        b = _hist_result(walkers=1, n_bins=5)
         c = a.combine(b)
         key = (300.0, 0.0)
         np.testing.assert_array_equal(c.counts[key]['energy'][0], 2)
@@ -1088,11 +1088,11 @@ class TestHistogramResultExtended:
     def test_combine_with_mcresult_bins_and_sums(self):
         """combine(mc) bins mc's chains using self.edges + self.transformers
         and adds the resulting counts into self.counts."""
-        mc = _mcresult(n_walkers=2, n_samples=30, seed=1)
+        mc = _mcresult(walkers=2, n_samples=30, seed=1)
         h0 = mc.bin(8, transformers={'energy': lambda v: v + 1.0})
         # Bin a second independent MC into h0; counts should double for any
         # bin populated by both runs.
-        mc2 = _mcresult(n_walkers=2, n_samples=30, seed=2)
+        mc2 = _mcresult(walkers=2, n_samples=30, seed=2)
         h1 = h0.combine(mc2)
         key = next(iter(h1.counts))
         # Total counts per chain == 2 * (nW * nS) since each call deposits
@@ -1105,10 +1105,10 @@ class TestHistogramResultExtended:
         assert h1.transformers is h0.transformers
 
     def test_combine_with_mcresult_missing_observable_raises(self):
-        h = _hist_result(n_walkers=2)
+        h = _hist_result(walkers=2)
         # _hist_result only has 'energy'; build an mc with the right grid
         # but no 'energy' chain.
-        cp = _checkpoint(n_walkers=2)
+        cp = _checkpoint(walkers=2)
         mc = MCResult(
             chains={'other': np.zeros((1, 1, 2, 5))},
             acceptance_rates=np.full((1, 1, 2), 0.5),
@@ -1119,14 +1119,14 @@ class TestHistogramResultExtended:
         with pytest.raises(ValueError, match='missing observable'):
             h.combine(mc)
 
-    def test_combine_with_mcresult_wrong_n_walkers_raises(self):
-        h = _hist_result(n_walkers=2)
-        mc = _mcresult(n_walkers=1, n_samples=5)
-        with pytest.raises(ValueError, match='n_walkers'):
+    def test_combine_with_mcresult_wrong_walkers_raises(self):
+        h = _hist_result(walkers=2)
+        mc = _mcresult(walkers=1, n_samples=5)
+        with pytest.raises(ValueError, match='walkers'):
             h.combine(mc)
 
     def test_combine_with_mcresult_wrong_conditions_raises(self):
-        h = _hist_result(n_walkers=2)
+        h = _hist_result(walkers=2)
         # _hist_result uses (300, 0); build an mc at a different temperature.
         mc = MCResult(
             chains={'energy': np.zeros((1, 1, 2, 5))},
@@ -1157,7 +1157,7 @@ class TestHistogramResultExtended:
 class TestSetstateMigration:
     def test_old_nested_dict_format_migrates(self):
         """Pickles using old {(T,dmu): {name: [[samples]]}} format migrate."""
-        cp = _checkpoint(n_temps=1, n_dmus=1, n_walkers=2)
+        cp = _checkpoint(n_temps=1, n_dmus=1, walkers=2)
         T = float(cp.conditions.temperatures[0])
         dmu = float(cp.conditions.delta_mus[0])
         # Build old-format chains: {(T, dmu): {name: [walker_list]}}
@@ -1200,7 +1200,7 @@ class TestGelmanRubinMultiDim:
         chains = {
             'vec': rng.normal(size=(1, 1, 2, 10, 3)),
         }
-        cp = _checkpoint(n_temps=1, n_dmus=1, n_walkers=2)
+        cp = _checkpoint(n_temps=1, n_dmus=1, walkers=2)
         r = MCResult(chains=chains, checkpoint=cp,
                      acceptance_rates=np.array([[[0.5, 0.5]]]),
                      replica_swap_rates={'T': 0.0, 'dmu': 0.0},

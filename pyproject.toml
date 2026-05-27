@@ -31,6 +31,7 @@ where = ["src"]
 version_file = "src/sgc/_version.py"
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 addopts = "-m 'not slow'"
 markers = [
     "slow: long-running tests (notebooks, full integration runs). Run with `pytest -m slow` or `pytest -m ''` to include.",

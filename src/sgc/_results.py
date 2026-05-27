@@ -26,7 +26,7 @@ def _vectorised_bincount(values: np.ndarray, e: np.ndarray, n_bins: int) -> np.n
 
 
 def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
-                           transformers, n_walkers, temps, dmus):
+                           transformers, walkers, temps, dmus):
     """Bin per-walker chain samples into histogram counts.
 
     *chains* is a ``{name: ndarray(nT, nD, nW, nS, *shape)}`` dict.
@@ -38,7 +38,7 @@ def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
     """
     counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
         key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
-                      for _ in range(n_walkers)]
+                      for _ in range(walkers)]
               for exp_k in edges[key]}
         for key in edges
     }
@@ -58,7 +58,7 @@ def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
                 arr = chains[k][t, d]    # (nW, nS, ...)
 
                 if fn is None:
-                    for w in range(n_walkers):
+                    for w in range(walkers):
                         if is_scalar:
                             exp_k, _ = active[0]
                             e = cond_edges[exp_k]
@@ -74,7 +74,7 @@ def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
                                 counts[cond_key][exp_k][w] += \
                                     _vectorised_bincount(flat[:, i], e, n_bins)
                 else:
-                    for w in range(n_walkers):
+                    for w in range(walkers):
                         for s in range(arr.shape[1]):
                             v = fn(arr[w, s])
                             if is_scalar:
@@ -143,7 +143,7 @@ class Checkpoint:
     Attributes
     ----------
     conditions  : Thermodynamic grid (T, Δμ, composition hints, elements).
-    structures  : Final walker configurations, shape ``[n_temps][n_dmus][n_walkers]``.
+    structures  : Final walker configurations, shape ``[n_temps][n_dmus][walkers]``.
     """
 
     conditions: Conditions
@@ -152,14 +152,14 @@ class Checkpoint:
     __digest__ = _attrs_digest
 
     @property
-    def n_walkers(self) -> int:
+    def walkers(self) -> int:
         return len(self.structures[0][0])
 
     def __repr__(self) -> str:
         c = self.conditions
         return (
             f"Checkpoint("
-            f"grid={c.n_temps}T×{c.n_dmus}Δμ×{self.n_walkers}w, "
+            f"grid={c.n_temps}T×{c.n_dmus}Δμ×{self.walkers}w, "
             f"elements={c.elements.tolist()})"
         )
 
@@ -218,8 +218,8 @@ class MCResult:
     Access via ``result.get('n_Au')`` etc.
     """
 
-    chains: Dict[str, np.ndarray]          # {obs: ndarray(n_temps, n_dmus, n_walkers, sweeps, ...)}
-    acceptance_rates: np.ndarray            # (n_temps, n_dmus, n_walkers)
+    chains: Dict[str, np.ndarray]          # {obs: ndarray(n_temps, n_dmus, walkers, sweeps, ...)}
+    acceptance_rates: np.ndarray            # (n_temps, n_dmus, walkers)
     replica_swap_rates: Dict[str, float]    # {'T': rate, 'dmu': rate}
     checkpoint: Checkpoint
     sweeps: int
@@ -245,8 +245,8 @@ class MCResult:
         return self.checkpoint.conditions
 
     @property
-    def n_walkers(self) -> int:
-        return self.checkpoint.n_walkers
+    def walkers(self) -> int:
+        return self.checkpoint.walkers
 
     # ── data access ───────────────────────────────────────────
     def _condition_indices(self, T=None, dmu=None):
@@ -277,7 +277,7 @@ class MCResult:
         dmu       : Δμ in eV (default: first grid point).
         walker    : Specific walker, or ``None`` for all.
         flat      : Concatenate walkers (default) or keep
-                    shape ``(n_walkers, n_production, ...)``.
+                    shape ``(walkers, n_production, ...)``.
         auto_thin : If ``True``, thin by the integrated autocorrelation
                     time τ before returning (stride = max(1, round(τ))).
         """
@@ -304,7 +304,7 @@ class MCResult:
         if auto_thin:
             if flat:
                 thinned = [arr[w, :: _tau_stride(taus[w])]
-                           for w in range(self.n_walkers)]
+                           for w in range(self.walkers)]
                 return np.concatenate(thinned, axis=0)
             else:
                 stride = _tau_stride(np.nanmax(taus))
@@ -437,7 +437,7 @@ class MCResult:
 
         for t, d in pairs:
             T_val, dmu_val = float(temps[t]), float(dmus[d])
-            for w in range(self.n_walkers):
+            for w in range(self.walkers):
                 if auto_thin:
                     stride = _thin_stride(
                         float(self.autocorrelation_time(name, T=T_val, dmu=dmu_val)[w])
@@ -482,12 +482,12 @@ class MCResult:
     ) -> np.ndarray:
         """
         Integrated autocorrelation time τ per walker (Sokal 1997).
-        Returns shape ``(n_walkers,)``.
+        Returns shape ``(walkers,)``.
         """
         t, d = self._condition_indices(T, dmu)
         arr = self.chains[name][t, d]           # (nW, nS, ...)
         taus = []
-        for w in range(self.n_walkers):
+        for w in range(self.walkers):
             chain = arr[w].astype(float).ravel()
             taus.append(
                 _integrated_autocorr(chain, c) if len(chain) >= 10
@@ -502,7 +502,7 @@ class MCResult:
         Gelman-Rubin R-hat across walkers.  Near 1.0 -> converged;
         > 1.05 -> chains have not mixed.  Requires >= 2 walkers.
         """
-        if self.n_walkers < 2:
+        if self.walkers < 2:
             raise ValueError("Need >= 2 walkers for Gelman-Rubin.")
 
         t, d = self._condition_indices(T, dmu)
@@ -543,7 +543,7 @@ class MCResult:
             "  Ensemble SGCMC — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker     : {self.sweeps}",
-            f"  Grid               : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.n_walkers} walkers",
+            f"  Grid               : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.walkers} walkers",
             f"  Temperatures       : {self.conditions.temperatures.tolist()} K",
             f"  Δμ values          : {self.conditions.delta_mus.tolist()} eV",
             f"  Chains             : {', '.join(self.observable_names)}",
@@ -666,7 +666,7 @@ class MCResult:
             comp_map=comp_map,
             chain_shapes=chain_shapes,
             transformers=tr,
-            n_walkers=self.n_walkers,
+            walkers=self.walkers,
             temps=self.conditions.temperatures,
             dmus=self.conditions.delta_mus,
         )
@@ -870,8 +870,8 @@ class HistogramResult:
         return self.checkpoint.conditions
 
     @property
-    def n_walkers(self) -> int:
-        return self.checkpoint.n_walkers
+    def walkers(self) -> int:
+        return self.checkpoint.walkers
 
     def _condition_key(self, T, dmu) -> Tuple[float, float]:
         return _condition_key(self.counts, T, dmu)
@@ -973,7 +973,7 @@ class HistogramResult:
             "  Histogram SGCMC — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker : {self.sweeps}",
-            f"  Grid           : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.n_walkers} walkers",
+            f"  Grid           : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.walkers} walkers",
             f"  Temperatures   : {self.conditions.temperatures.tolist()} K",
             f"  Δμ values      : {self.conditions.delta_mus.tolist()} eV",
         ]
@@ -1013,14 +1013,14 @@ class HistogramResult:
         else:
             new_counts = {
                 key: {obs: [np.asarray(other.counts[key][obs][w])
-                            for w in range(self.n_walkers)]
+                            for w in range(self.walkers)]
                       for obs in obs_dict}
                 for key, obs_dict in self.counts.items()
             }
         combined = {
             key: {obs: [np.asarray(self.counts[key][obs][w])
                         + new_counts[key][obs][w]
-                        for w in range(self.n_walkers)]
+                        for w in range(self.walkers)]
                   for obs in obs_dict}
             for key, obs_dict in self.counts.items()
         }
@@ -1045,10 +1045,10 @@ class HistogramResult:
                 f"MCResult missing observable chains required by histogram: "
                 f"{sorted(missing)}"
             )
-        if mc.n_walkers != self.n_walkers:
+        if mc.walkers != self.walkers:
             raise ValueError(
-                f"n_walkers mismatch: histogram has {self.n_walkers}, "
-                f"MCResult has {mc.n_walkers}"
+                f"walkers mismatch: histogram has {self.walkers}, "
+                f"MCResult has {mc.walkers}"
             )
         hist_temps = sorted({T for T, _ in self.edges})
         hist_dmus  = sorted({d for _, d in self.edges})
@@ -1067,7 +1067,7 @@ class HistogramResult:
             comp_map=comp_map,
             chain_shapes=chain_shapes,
             transformers=self.transformers,
-            n_walkers=mc.n_walkers,
+            walkers=mc.walkers,
             temps=mc.conditions.temperatures,
             dmus=mc.conditions.delta_mus,
         )

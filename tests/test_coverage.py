@@ -26,25 +26,25 @@ def _cond(n_temps=1, n_dmus=1):
     return Conditions(temps, dmus, comps, np.array(['Au', 'Pt']))
 
 
-def _ckpt(n_temps=1, n_dmus=1, n_walkers=2):
+def _ckpt(n_temps=1, n_dmus=1, walkers=2):
     cond = _cond(n_temps, n_dmus)
-    structs = [[[None] * n_walkers for _ in range(n_dmus)]
+    structs = [[[None] * walkers for _ in range(n_dmus)]
                for _ in range(n_temps)]
     return Checkpoint(cond, structs)
 
 
-def _make_mc(n_temps=1, n_dmus=1, n_walkers=2, n_samples=20, seed=0,
+def _make_mc(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0,
              expansion=None):
     rng = np.random.default_rng(seed)
     chains = {
-        'energy': rng.normal(size=(n_temps, n_dmus, n_walkers, n_samples)),
-        'n_Au': rng.integers(0, 10, size=(n_temps, n_dmus, n_walkers, n_samples)).astype(float),
+        'energy': rng.normal(size=(n_temps, n_dmus, walkers, n_samples)),
+        'n_Au': rng.integers(0, 10, size=(n_temps, n_dmus, walkers, n_samples)).astype(float),
     }
     kwargs = dict(
         chains=chains,
-        acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
+        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
-        checkpoint=_ckpt(n_temps, n_dmus, n_walkers),
+        checkpoint=_ckpt(n_temps, n_dmus, walkers),
         sweeps=n_samples,
     )
     if expansion is not None:
@@ -120,7 +120,7 @@ class TestMCResultExpansion:
 
     def test_samples_without_expansion(self):
         # _expand_keys with self.expansion={} falls through to chains.
-        r = _make_mc(n_walkers=2, n_samples=10)
+        r = _make_mc(walkers=2, n_samples=10)
         s = r.samples('energy')
         assert s.shape == (20,)
 
@@ -281,20 +281,20 @@ class TestSetStateTuple:
 # HistogramResult expansion paths
 # ═══════════════════════════════════════════════════════════════
 
-def _make_hist(n_temps=1, n_dmus=1, n_walkers=2, n_bins=8, expansion=None):
+def _make_hist(n_temps=1, n_dmus=1, walkers=2, n_bins=8, expansion=None):
     temps = np.linspace(300.0, 300.0 * n_temps, n_temps)
     dmus = np.linspace(-0.1, 0.1, n_dmus) if n_dmus > 1 else np.zeros(1)
     keys = [(float(T), float(d)) for T in temps for d in dmus]
     edges = {k: {'energy': np.linspace(-1, 1, n_bins + 1),
                  'n_Au':   np.linspace(0, 10, n_bins + 1)} for k in keys}
-    counts = {k: {'energy': [np.ones(n_bins, dtype=np.int64) for _ in range(n_walkers)],
-                  'n_Au':   [np.ones(n_bins, dtype=np.int64) for _ in range(n_walkers)]}
+    counts = {k: {'energy': [np.ones(n_bins, dtype=np.int64) for _ in range(walkers)],
+                  'n_Au':   [np.ones(n_bins, dtype=np.int64) for _ in range(walkers)]}
               for k in keys}
     kwargs = dict(
         counts=counts, edges=edges,
-        acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
+        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-        checkpoint=_ckpt(n_temps, n_dmus, n_walkers),
+        checkpoint=_ckpt(n_temps, n_dmus, walkers),
         sweeps=n_bins,
         transformers={},
     )
@@ -431,7 +431,7 @@ class TestSamplerInternals:
 
         atoms = bulk('Au', cubic=True).repeat((2, 2, 2))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=1)
+        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=1)
         counts_before = Counter({'Au': 30, 'Cu': 2})
         # identical counts, identical energy → delta = 0
         out = sgc._compute_log_accept(
@@ -448,7 +448,7 @@ class TestSamplerInternals:
         from sgc import CanonicalMC
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        cmc = CanonicalMC(base=atoms, elements=['Au', 'Cu'], n_walkers=1,
+        cmc = CanonicalMC(base=atoms, elements=['Au', 'Cu'], walkers=1,
                           composition=0.5)
         assert cmc._guess_composition(300.0, 0.0) is None
 
@@ -469,7 +469,7 @@ class TestSamplerInternals:
         # to cover _make_executor body (lines 572-575).
 
     def test_parallel_executor_path(self):
-        """Run a minimal SGCMC with n_workers=2 to hit executor.submit
+        """Run a minimal SGCMC with workers=2 to hit executor.submit
         + as_completed in _mc_sweep (covers :472-483).
         """
         from ase.build import bulk
@@ -478,11 +478,11 @@ class TestSamplerInternals:
 
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=2,
+        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=2,
                     burn_in=0, sweep_size=1, seed=0)
         # 1 step is enough to enter the parallel branch
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                    sweeps=1, progress=False, n_workers=2)
+                    sweeps=1, progress=False, workers=2)
         assert r.sweeps == 1
 
     def test_histogram_factory_per_condition(self):
@@ -494,7 +494,7 @@ class TestSamplerInternals:
 
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=1,
+        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=1,
                     burn_in=0, sweep_size=1, seed=0)
         # per-condition bin spec
         bin_spec = {
