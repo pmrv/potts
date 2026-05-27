@@ -479,10 +479,10 @@ class TestSamplerInternals:
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
         sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=2,
-                    burn_in=0, sweep_size=1, seed=0, n_workers=2)
+                    burn_in=0, sweep_size=1, seed=0)
         # 1 step is enough to enter the parallel branch
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                    sweeps=1, progress=False)
+                    sweeps=1, progress=False, n_workers=2)
         assert r.sweeps == 1
 
     def test_histogram_factory_per_condition(self):

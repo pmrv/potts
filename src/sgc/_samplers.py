@@ -265,7 +265,6 @@ class EnsembleMC(ABC):
     min_fmax: float = 0.01
     min_steps: int = 100
     seed: Optional[int] = None
-    n_workers: int = 1
 
     __digest__ = _attrs_digest
 
@@ -362,12 +361,13 @@ class EnsembleMC(ABC):
         return structures, energies
 
     # ── shared continuations ───────────────────────────────────
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def resume(
         self,
         result: 'MCResult | HistogramResult',
         sweeps: int = 5000,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'MCResult':
         """
         Continue from final structures; return a fresh :class:`MCResult`.
@@ -384,14 +384,16 @@ class EnsembleMC(ABC):
             burn_in=0,
             progress=progress,
             initial_structures=cp.structures,
+            n_workers=n_workers,
         )
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def resume_histogram(
         self,
         result: 'HistogramResult',
         sweeps: int = 5000,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'HistogramResult':
         """
         Continue a histogram run from *result*'s final structures.
@@ -413,6 +415,7 @@ class EnsembleMC(ABC):
             progress=progress,
             initial_structures=cp.structures,
             accumulator_factory=hist_factory,
+            n_workers=n_workers,
         )
 
     # ── histogram helper ────────────────────────────────────────
@@ -722,7 +725,7 @@ class EnsembleMC(ABC):
             expansion=expansion,
         )
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def _execute(
         self,
         temps: np.ndarray,
@@ -733,6 +736,7 @@ class EnsembleMC(ABC):
         initial_structures: Optional[List[List[List[Any]]]],
         accumulator_factory=None,
         composition: Optional[float] = None,
+        n_workers: int = 1,
     ) -> 'MCResult | HistogramResult':
         elements  = self.elements
         sweep_size = self.sweep_size
@@ -742,7 +746,7 @@ class EnsembleMC(ABC):
         n_dmus    = len(delta_mus)
         n_walkers = self.n_walkers
 
-        executor    = self._make_executor(self.n_workers, self.base.calc)
+        executor    = self._make_executor(n_workers, self.base.calc)
         observables = self._resolve_observables()
         cfg         = self._walker_cfg(observables=observables)
 
@@ -852,13 +856,14 @@ class SGCMC(EnsembleMC):
             return (_propose_pair_swap_fn, _propose_transmutation_fn)
         return (_propose_transmutation_fn,)
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         delta_mu: float | list[float] | npt.NDArray[float],
         sweeps: int = 5000,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'MCResult':
         """
         Execute a SGC-MC simulation.  Returns a frozen :class:`MCResult`.
@@ -870,8 +875,11 @@ class SGCMC(EnsembleMC):
         ----------
         temperatures : float or sequence (K).
         delta_mu     : Δμ = μ_B − μ_A (eV), scalar or sequence.
-        sweeps      : Production steps per walker (excluding burn-in).
+        sweeps       : Production sweeps per walker (excluding burn-in).
         progress     : Show tqdm bar.
+        n_workers    : Worker processes for parallel walker dispatch.
+                       1 = serial.  Excluded from the cache key (this
+                       knob changes wall-time but not the chain).
         """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         dmus  = np.atleast_1d(np.asarray(delta_mu,     dtype=float))
@@ -882,9 +890,10 @@ class SGCMC(EnsembleMC):
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
+            n_workers=n_workers,
         )
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -893,6 +902,7 @@ class SGCMC(EnsembleMC):
         sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'HistogramResult':
         """Run SGC-MC and accumulate samples into histograms in-flight."""
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -905,6 +915,7 @@ class SGCMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
+            n_workers=n_workers,
         )
 
 
@@ -939,12 +950,13 @@ class CanonicalMC(EnsembleMC):
     def _proposal_fns(self):
         return (_propose_pair_swap_fn,)
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         sweeps: int = 5000,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'MCResult':
         """
         Execute a canonical MC simulation.  Returns a frozen :class:`MCResult`.
@@ -952,8 +964,10 @@ class CanonicalMC(EnsembleMC):
         Parameters
         ----------
         temperatures : float or sequence (K).
-        sweeps      : Production steps per walker (excluding burn-in).
+        sweeps       : Production sweeps per walker (excluding burn-in).
         progress     : Show tqdm bar.
+        n_workers    : Worker processes for parallel walker dispatch.
+                       1 = serial.  Excluded from the cache key.
         """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         return self._execute(
@@ -964,9 +978,10 @@ class CanonicalMC(EnsembleMC):
             progress=progress,
             initial_structures=None,
             composition=self.composition,
+            n_workers=n_workers,
         )
 
-    @fl.fleche(hash_code=True, ignore='progress')
+    @fl.fleche(hash_code=True, ignore=('progress', 'n_workers'))
     def run_histogram(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
@@ -974,6 +989,7 @@ class CanonicalMC(EnsembleMC):
         sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
+        n_workers: int = 1,
     ) -> 'HistogramResult':
         """Run canonical MC and accumulate samples into histograms in-flight."""
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -986,4 +1002,5 @@ class CanonicalMC(EnsembleMC):
             initial_structures=None,
             accumulator_factory=self._histogram_factory(bin_spec, transformers),
             composition=self.composition,
+            n_workers=n_workers,
         )

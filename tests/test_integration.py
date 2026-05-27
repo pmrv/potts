@@ -55,6 +55,21 @@ class TestExecuteCache:
         assert ts1 == ts2, "cache was overwritten instead of hit"
         np.testing.assert_array_equal(r1.get("energy"), r2.get("energy"))
 
+    def test_n_workers_does_not_partition_cache(self, au4):
+        """n_workers is execution-strategy only and lives in fleche's
+        ignore= list; runs differing only in n_workers must share the
+        cache entry."""
+        sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
+                    burn_in=0, sweep_size=1, seed=42)
+        r1 = sgc.run(temperatures=300, delta_mu=0.5,
+                     sweeps=3, progress=False, n_workers=1)
+        ts1 = _last_timestart(EnsembleMC._execute)
+        r2 = sgc.run(temperatures=300, delta_mu=0.5,
+                     sweeps=3, progress=False, n_workers=2)
+        ts2 = _last_timestart(EnsembleMC._execute)
+        assert ts1 == ts2, "n_workers leaked into cache key"
+        np.testing.assert_array_equal(r1.get("energy"), r2.get("energy"))
+
 
 # ═══════════════════════════════════════════════════════════════
 # snoop caching
@@ -93,14 +108,19 @@ class TestParallelEndToEnd:
         whether the walkers ran in-process or across loky workers.
         As-completed is order-agnostic on the result write-back because
         each walker's slot is keyed by (t, d, w)."""
-        kwargs = dict(base=au4, elements=ELEMS, n_walkers=2,
-                      burn_in=0, sweep_size=1, seed=123)
-        serial   = SGCMC(**kwargs, n_workers=1).run(
+        sampler = SGCMC(base=au4, elements=ELEMS, n_walkers=2,
+                        burn_in=0, sweep_size=1, seed=123)
+        # Bypass fleche cache: n_workers is in ignore=, so both calls
+        # share a cache key — without rerun the second would hit and
+        # we'd never exercise the parallel path.
+        serial = sampler.run.rerun(
+            sampler,
             temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
-            sweeps=6, progress=False)
-        parallel = SGCMC(**kwargs, n_workers=2).run(
+            sweeps=6, progress=False, n_workers=1)
+        parallel = sampler.run.rerun(
+            sampler,
             temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
-            sweeps=6, progress=False)
+            sweeps=6, progress=False, n_workers=2)
         for key in ('energy', 'n_Au', 'n_Cu'):
             np.testing.assert_allclose(
                 serial.get(key), parallel.get(key),
@@ -114,9 +134,9 @@ class TestParallelEndToEnd:
         atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 1)
         atoms.calc = _EMTWithDescriptors()
         sgc = SGCMC(base=atoms, elements=ELEMS, n_walkers=2,
-                    burn_in=0, sweep_size=1, seed=7, n_workers=2)
+                    burn_in=0, sweep_size=1, seed=7)
         r = sgc.run(temperatures=300.0, delta_mu=0.5,
-                    sweeps=4, progress=False)
+                    sweeps=4, progress=False, n_workers=2)
         # descriptors → ndarray, stored under the single chain key.
         desc = r.get('descriptors')
         # 2 walkers × 4 steps concatenated, 1 descriptor channel.
