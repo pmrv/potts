@@ -22,3 +22,9 @@ sgc = "sgc.__main__:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not slow'"
+markers = [
+    "slow: long-running tests (notebooks, full integration runs). Run with `pytest -m slow` or `pytest -m ''` to include.",
+]

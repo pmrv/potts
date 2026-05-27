@@ -11,6 +11,7 @@ def _check_nbclient():
     pytest.importorskip("nbclient")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("notebook", NOTEBOOKS, ids=lambda p: p.stem)
 def test_notebook_executes(notebook, _check_nbclient, tmp_path):
     """Each tutorial notebook should execute without errors."""
