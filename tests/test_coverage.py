@@ -455,15 +455,15 @@ class TestSamplerInternals:
     def test_worker_init_caps_threads(self):
         """Directly invoke the loky worker init hook."""
         from sgc._samplers import _worker_init
-        _worker_init(1)  # should not raise
+        _worker_init(1, None)  # should not raise
 
     def test_make_executor_returns_none_when_serial(self):
         from sgc._samplers import EnsembleMC
-        assert EnsembleMC._make_executor(1) is None
+        assert EnsembleMC._make_executor(1, None) is None
 
     def test_make_executor_builds_pool_when_parallel(self):
         from sgc._samplers import EnsembleMC
-        ex = EnsembleMC._make_executor(2)
+        ex = EnsembleMC._make_executor(2, None)
         assert ex is not None
         # don't actually submit work here — just builds the executor
         # to cover _make_executor body (lines 572-575).

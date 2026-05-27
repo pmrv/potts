@@ -222,7 +222,7 @@ class TestEnsembleMCHelpers:
         assert "n_Au" in chain_keys
 
     def test_make_executor_serial(self, sgc):
-        assert sgc._make_executor(1) is None
+        assert sgc._make_executor(1, None) is None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -345,8 +345,7 @@ class TestRunWalkerASE:
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1, seed=0)
         beta = 1.0 / (8.617e-5 * 300)
         s, e, r, n_prop, n_acc = _run_walker(
-            struct, energy, beta, 0.5, rng, 5,
-            sgc._proposal_methods, sgc._compute_log_accept,
+            struct, energy, beta, 0.5, rng, 5, sgc._walker_cfg(),
         )
         assert n_prop >= 0
         assert n_acc <= n_prop

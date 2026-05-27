@@ -319,21 +319,25 @@ class TestRunWalker:
 
     def _make_proposal(self, accept_energy):
         """Proposal that always returns a fixed energy."""
-        def proposal(struct, rng):
+        def proposal(struct, rng, elements, minimize, min_fmax, min_steps):
             return struct, accept_energy, Counter(struct.symbols)
         return proposal
 
-    @staticmethod
-    def _log_accept(e_before, e_after, c_before, c_after, beta, dmu):
-        return -beta * (e_after - e_before)
+    def _cfg(self, proposal_fns):
+        from sgc._samplers import _WalkerCfg
+        return _WalkerCfg(
+            proposal_fns=tuple(proposal_fns),
+            elements=np.array(['Au', 'Pt']),
+            minimize=None, min_fmax=0.01, min_steps=100,
+            elem_B='Pt',
+        )
 
     def test_all_accepted_when_energy_drops(self):
         struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(0)
         proposal = self._make_proposal(-100.0)  # very low → always accept
         s, e, r, n_prop, n_acc = _run_walker(
-            struct, 0.0, 1.0, 0.0, rng, 10,
-            [proposal], self._log_accept)
+            struct, 0.0, 1.0, 0.0, rng, 10, self._cfg([proposal]))
         assert n_acc == n_prop == 10
         assert e == -100.0
 
@@ -342,8 +346,7 @@ class TestRunWalker:
         rng = np.random.default_rng(0)
         proposal = self._make_proposal(1e6)  # very high → never accept
         s, e, r, n_prop, n_acc = _run_walker(
-            struct, 0.0, 1000.0, 0.0, rng, 10,
-            [proposal], self._log_accept)
+            struct, 0.0, 1000.0, 0.0, rng, 10, self._cfg([proposal]))
         assert n_prop == 10
         assert n_acc == 0
         assert e == 0.0  # unchanged
@@ -351,11 +354,9 @@ class TestRunWalker:
     def test_none_proposal_skipped(self):
         struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(0)
-        # Proposal that always returns None (invalid move)
-        none_proposal = lambda struct, rng: None
+        none_proposal = lambda struct, rng, *a: None
         s, e, r, n_prop, n_acc = _run_walker(
-            struct, 0.0, 1.0, 0.0, rng, 10,
-            [none_proposal], self._log_accept)
+            struct, 0.0, 1.0, 0.0, rng, 10, self._cfg([none_proposal]))
         assert n_prop == 0
         assert n_acc == 0
         assert e == 0.0
@@ -364,8 +365,7 @@ class TestRunWalker:
         struct = _FakeStruct(self.SYMBOLS)
         rng = np.random.default_rng(42)
         proposal = self._make_proposal(-1.0)
-        result = _run_walker(struct, 0.0, 1.0, 0.0, rng, 5,
-                             [proposal], self._log_accept)
+        result = _run_walker(struct, 0.0, 1.0, 0.0, rng, 5, self._cfg([proposal]))
         assert len(result) == 5  # struct, energy, rng, n_proposed, n_accepted
 
 

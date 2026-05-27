@@ -8,9 +8,10 @@ from attrs import frozen, field
 from abc import ABC, abstractmethod
 from collections import Counter
 from concurrent.futures import as_completed
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import fleche as fl
+from ase.calculators.singlepoint import SinglePointCalculator
 from tqdm.auto import tqdm
 
 from sgc._util import (
@@ -24,19 +25,90 @@ from sgc._accumulators import _MCAccumulator, _HistogramAccumulator
 
 
 # ═══════════════════════════════════════════════════════════════
-# Worker process initialiser
+# Worker process state
 # ═══════════════════════════════════════════════════════════════
-def _worker_init(threads_per_worker):
-    """Called once per loky worker process to cap BLAS/OpenMP threads."""
+_WORKER_CALC = None  # set by _worker_init; reused across submits
+
+
+def _worker_init(threads_per_worker, calc):
+    """Called once per loky worker process.
+
+    Caps BLAS/OpenMP threads and stashes the calculator in a module
+    global so subsequent ``_run_walker`` calls can attach it to
+    incoming structures without re-shipping the calc through IPC.
+    """
     from threadpoolctl import threadpool_limits
     threadpool_limits(threads_per_worker)
+    global _WORKER_CALC
+    _WORKER_CALC = calc
+
+
+# ═══════════════════════════════════════════════════════════════
+# Module-level MC primitives (no sampler reference → cheap to pickle)
+# ═══════════════════════════════════════════════════════════════
+def _evaluate_proposal_fn(new, minimize, min_fmax, min_steps):
+    """Energy (+ optional relaxation) and counts for a mutated structure."""
+    energy = new.get_potential_energy()
+    if minimize is not None:
+        new    = _minimize_structure(new, minimize, min_fmax, min_steps)
+        energy = new.get_potential_energy()
+    return new, energy, Counter(new.symbols)
+
+
+def _copy_with_calc_fn(struct):
+    """Deep-copy a structure, keeping the calculator reference."""
+    new = struct.copy()
+    new.calc = struct.calc
+    return new
+
+
+def _propose_pair_swap_fn(struct, rng, elements, minimize, min_fmax, min_steps):
+    new = _copy_with_calc_fn(struct)
+    atom_i = rng.integers(len(new))
+    opposite_species_indices = np.flatnonzero(
+        new.numbers != new.numbers[atom_i])
+    if len(opposite_species_indices) == 0:
+        return None
+    atom_j = int(rng.choice(opposite_species_indices))
+    sym_i, sym_j = str(new.symbols[atom_i]), str(new.symbols[atom_j])
+    new.symbols[atom_i] = sym_j
+    new.symbols[atom_j] = sym_i
+    return _evaluate_proposal_fn(new, minimize, min_fmax, min_steps)
+
+
+def _propose_transmutation_fn(struct, rng, elements, minimize, min_fmax, min_steps):
+    new = _copy_with_calc_fn(struct)
+    atom_i  = rng.integers(len(new))
+    old_sym = str(new.symbols[atom_i])
+    new_sym = str(elements[1]) if old_sym == str(elements[0]) else str(elements[0])
+    new.symbols[atom_i] = new_sym
+    return _evaluate_proposal_fn(new, minimize, min_fmax, min_steps)
+
+
+def _compute_log_accept_fn(energy_before, energy_after,
+                           counts_before, counts_after, beta, dmu, elem_B):
+    delta_n_B = counts_after[elem_B] - counts_before[elem_B]
+    delta     = energy_after - energy_before - dmu * delta_n_B
+    if delta == 0:
+        return 0.0
+    return -beta * delta
+
+
+class _WalkerCfg(NamedTuple):
+    """Per-walker constants bundled for cheap pickling across IPC."""
+    proposal_fns: tuple
+    elements:    np.ndarray
+    minimize:    Optional[str]
+    min_fmax:    float
+    min_steps:   int
+    elem_B:      str
 
 
 # ═══════════════════════════════════════════════════════════════
 # Walker inner loop — free function, no access to sampler state
 # ═══════════════════════════════════════════════════════════════
-def _run_walker(struct, energy, beta, dmu, rng, n_steps,
-                proposal_methods, log_accept_fn):
+def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
+                attach_worker_calc=False):
     """Run *n_steps* MC moves for one walker at fixed (β, Δμ).
 
     Self-contained: all state is passed in and returned.  No access to
@@ -77,21 +149,33 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps,
     n_accepted : int
         Number of accepted moves.
     """
+    if attach_worker_calc:
+        struct.calc = _WORKER_CALC
     n_proposed = n_accepted = 0
-    n_methods  = len(proposal_methods)
+    proposal_fns = cfg.proposal_fns
+    n_methods    = len(proposal_fns)
     for _ in range(n_steps):
         counts_before = Counter(struct.symbols)
-        proposal_fn   = proposal_methods[rng.integers(n_methods)]
-        result        = proposal_fn(struct, rng)
+        proposal_fn   = proposal_fns[rng.integers(n_methods)]
+        result = proposal_fn(struct, rng, cfg.elements,
+                             cfg.minimize, cfg.min_fmax, cfg.min_steps)
         if result is None:                       # invalid move
             continue
         new_struct, energy_after, counts_after = result
         n_proposed += 1
-        log_a = log_accept_fn(
-            energy, energy_after, counts_before, counts_after, beta, dmu)
+        log_a = _compute_log_accept_fn(
+            energy, energy_after, counts_before, counts_after,
+            beta, dmu, cfg.elem_B)
         if log_a >= 0 or (beta < np.inf and rng.random() < np.exp(log_a)):
             struct, energy = new_struct, energy_after
             n_accepted += 1
+    if attach_worker_calc:
+        # Replace the live calculator with a SinglePointCalculator carrying
+        # just the final energy. Pickled return is then ~80 µs instead of
+        # ~ms (initialised live calcs are large and slow to cloudpickle).
+        # Main-proc code can still call .get_potential_energy() on the
+        # returned structure.
+        struct.calc = SinglePointCalculator(struct, energy=energy)
     return struct, energy, rng, n_proposed, n_accepted
 
 
@@ -180,7 +264,17 @@ class EnsembleMC(ABC):
     @property
     @abstractmethod
     def _proposal_methods(self) -> list:
-        """Return list of proposal callables for this ensemble."""
+        """Return list of bound proposal callables for this ensemble.
+
+        Retained for tests; not used in the hot path. Parallel and
+        serial run loops use :attr:`_proposal_fns` (module-level
+        functions) to avoid pickling ``self``.
+        """
+
+    @property
+    @abstractmethod
+    def _proposal_fns(self) -> tuple:
+        """Return tuple of module-level proposal functions."""
 
     @abstractmethod
     def run(self, *args, **kwargs):
@@ -335,63 +429,44 @@ class EnsembleMC(ABC):
         return factory
 
     # ── MC primitives ─────────────────────────────────────────
+    # Thin wrappers forwarding to module-level free functions. The free
+    # functions are what the parallel hot path uses directly; binding
+    # them to `self` would drag the entire sampler (and its calculator)
+    # through cloudpickle on every submit.
     def _evaluate_proposal(self, new):
-        """Energy (+ optional relaxation) and counts for a mutated structure."""
-        energy = new.get_potential_energy()
-        if self.minimize is not None:
-            new    = _minimize_structure(
-                new, self.minimize, self.min_fmax, self.min_steps)
-            energy = new.get_potential_energy()
-        return new, energy, Counter(new.symbols)
+        return _evaluate_proposal_fn(
+            new, self.minimize, self.min_fmax, self.min_steps)
 
     @staticmethod
     def _copy_with_calc(struct):
-        """Deep-copy a structure, keeping the calculator reference."""
-        new = struct.copy()
-        new.calc = struct.calc
-        return new
+        return _copy_with_calc_fn(struct)
 
     def _propose_pair_swap(self, struct, rng):
-        """Kawasaki pair-swap: exchange two unlike atoms.
-
-        Returns ``(new_struct, energy_after, counts_after)`` or ``None``
-        when all atoms are the same species.
-        """
-        new = self._copy_with_calc(struct)
-        atom_i = rng.integers(len(new))
-        opposite_species_indices = np.flatnonzero(
-            new.numbers != new.numbers[atom_i])
-        if len(opposite_species_indices) == 0:
-            return None
-        atom_j = int(rng.choice(opposite_species_indices))
-        sym_i, sym_j = str(new.symbols[atom_i]), str(new.symbols[atom_j])
-        new.symbols[atom_i] = sym_j
-        new.symbols[atom_j] = sym_i
-        return self._evaluate_proposal(new)
+        return _propose_pair_swap_fn(
+            struct, rng, self.elements,
+            self.minimize, self.min_fmax, self.min_steps)
 
     def _propose_transmutation(self, struct, rng):
-        """SGC transmutation: flip one atom's identity."""
-        elements = self.elements
-        new = self._copy_with_calc(struct)
-        atom_i   = rng.integers(len(new))
-        old_sym  = str(new.symbols[atom_i])
-        new_sym  = elements[1] if old_sym == elements[0] else elements[0]
-        new.symbols[atom_i] = new_sym
-        return self._evaluate_proposal(new)
+        return _propose_transmutation_fn(
+            struct, rng, self.elements,
+            self.minimize, self.min_fmax, self.min_steps)
 
     def _compute_log_accept(self, energy_before, energy_after,
                             counts_before, counts_after, beta, dmu):
-        """Log Metropolis acceptance ratio including the Δμ term.
+        return _compute_log_accept_fn(
+            energy_before, energy_after, counts_before, counts_after,
+            beta, dmu, str(self.elements[1]))
 
-        For canonical MC (pair swaps only) delta_n_B is always 0, so the
-        Δμ term vanishes and this reduces to ``-β ΔE``.
-        """
-        elem_B    = str(self.elements[1])
-        delta_n_B = counts_after[elem_B] - counts_before[elem_B]
-        delta     = energy_after - energy_before - dmu * delta_n_B
-        if delta == 0:
-            return 0.0
-        return -beta * delta
+    def _walker_cfg(self):
+        """Build the constants bundle passed to ``_run_walker``."""
+        return _WalkerCfg(
+            proposal_fns=tuple(self._proposal_fns),
+            elements=self.elements,
+            minimize=self.minimize,
+            min_fmax=self.min_fmax,
+            min_steps=self.min_steps,
+            elem_B=str(self.elements[1]),
+        )
 
     def _try_replica_swap(self, t1, d1, t2, d2, w,
                           betas, delta_mus, structures, energies, rng_swap):
@@ -437,16 +512,13 @@ class EnsembleMC(ABC):
                   betas, delta_mus, structures, energies,
                   rngs, rng_swap, n_accepted, n_proposed,
                   accumulator, n_temps, n_dmus, n_walkers,
-                  executor, record):
+                  executor, cfg, record):
         """One full sweep: *thin* MC moves per walker, then replica exchange.
 
         When *record* is True the final state of each walker is passed to the
         accumulator.  Returns ``(t_acc, t_att, dmu_acc, dmu_att)`` replica-
         exchange counts for this sweep.
         """
-        proposal_methods = self._proposal_methods
-        log_accept_fn    = self._compute_log_accept
-
         def _apply(t, d, w, struct, energy, rng, n_proposed_, n_accepted_):
             rngs[t][d][w] = rng
             structures[t][d][w] = struct
@@ -463,13 +535,18 @@ class EnsembleMC(ABC):
                         _apply(t, d, w, *_run_walker(
                             structures[t][d][w], energies[t, d, w],
                             betas[t], delta_mus[d], rngs[t][d][w],
-                            thin, proposal_methods, log_accept_fn))
+                            thin, cfg, attach_worker_calc=False))
         else:
+            # Strip live calc before submit: struct.copy() yields a fresh
+            # Atoms with .calc = None, so the live (initialised) calculator
+            # is not pickled per call. Workers re-attach the module-global
+            # _WORKER_CALC set by _worker_init.
             futures = {
                 executor.submit(_run_walker,
-                                structures[t][d][w], energies[t, d, w],
+                                structures[t][d][w].copy(),
+                                energies[t, d, w],
                                 betas[t], delta_mus[d], rngs[t][d][w],
-                                thin, proposal_methods, log_accept_fn): (t, d, w)
+                                thin, cfg, True): (t, d, w)
                 for t in range(n_temps)
                 for d in range(n_dmus)
                 for w in range(n_walkers)
@@ -565,8 +642,12 @@ class EnsembleMC(ABC):
         return expansion, chain_keys
 
     @staticmethod
-    def _make_executor(n_workers):
-        """Return a loky executor or None for serial execution."""
+    def _make_executor(n_workers, calc):
+        """Return a loky executor or None for serial execution.
+
+        The calc is shipped once per worker via ``_worker_init`` and
+        cached as a module global; subsequent submits never re-pickle it.
+        """
         if n_workers > 1:
             import os
             from joblib.externals.loky import get_reusable_executor
@@ -574,7 +655,7 @@ class EnsembleMC(ABC):
             return get_reusable_executor(
                 max_workers=n_workers,
                 initializer=_worker_init,
-                initargs=(threads_per_worker,),
+                initargs=(threads_per_worker, calc),
             )
         return None
 
@@ -635,7 +716,8 @@ class EnsembleMC(ABC):
         n_dmus    = len(delta_mus)
         n_walkers = self.n_walkers
 
-        executor    = self._make_executor(self.n_workers)
+        executor    = self._make_executor(self.n_workers, self.base.calc)
+        cfg         = self._walker_cfg()
         observables = self._resolve_observables()
 
         rngs, rng_swap = self._create_rngs(
@@ -677,7 +759,7 @@ class EnsembleMC(ABC):
                 betas, delta_mus, structures, energies,
                 rngs, rng_swap, n_accepted, n_proposed,
                 accumulator, n_temps, n_dmus, n_walkers,
-                executor,
+                executor, cfg,
                 record=(sweep >= burn_in),
             )
             t_accepts    += ta
@@ -737,6 +819,12 @@ class SGCMC(EnsembleMC):
         if self.pair_swap:
             return [self._propose_pair_swap, self._propose_transmutation]
         return [self._propose_transmutation]
+
+    @property
+    def _proposal_fns(self):
+        if self.pair_swap:
+            return (_propose_pair_swap_fn, _propose_transmutation_fn)
+        return (_propose_transmutation_fn,)
 
     @fl.fleche(hash_code=True, ignore='progress')
     def run(
@@ -820,6 +908,10 @@ class CanonicalMC(EnsembleMC):
     @property
     def _proposal_methods(self):
         return [self._propose_pair_swap]
+
+    @property
+    def _proposal_fns(self):
+        return (_propose_pair_swap_fn,)
 
     @fl.fleche(hash_code=True, ignore='progress')
     def run(
