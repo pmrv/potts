@@ -231,59 +231,59 @@ class TestEnsembleMCHelpers:
 class TestSGCMCRun:
     def test_minimal_run(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         result = sgc.run(temperatures=300, delta_mu=0.5,
-                         n_steps=3, progress=False)
+                         sweeps=3, progress=False)
         assert isinstance(result, MCResult)
-        assert result.n_steps == 3
+        assert result.sweeps == 3
         E = result.get("energy")
         assert E.shape[0] > 0
 
     def test_run_with_burn_in(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=2, thin=1, seed=7)
+                     burn_in=2, sweep_size=1, seed=7)
         result = sgc.run(temperatures=300, delta_mu=0.5,
-                         n_steps=3, progress=False)
-        assert result.n_steps == 3
+                         sweeps=3, progress=False)
+        assert result.sweeps == 3
 
     def test_run_multi_temp_replica_exchange(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         result = sgc.run(temperatures=[300, 600], delta_mu=0.5,
-                         n_steps=3, progress=False)
+                         sweeps=3, progress=False)
         # Should have T replica swap rate
         assert "T" in result.replica_swap_rates
 
     def test_run_multi_dmu_replica_exchange(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         result = sgc.run(temperatures=300, delta_mu=[0.3, 0.7],
-                         n_steps=3, progress=False)
+                         sweeps=3, progress=False)
         assert "dmu" in result.replica_swap_rates
 
     def test_run_with_snoop_seeding(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7,
+                     burn_in=0, sweep_size=1, seed=7,
                      snoop_result=_fake_snoop(dg=0.5))
         result = sgc.run(temperatures=300, delta_mu=0.5,
-                         n_steps=2, progress=False)
+                         sweeps=2, progress=False)
         assert isinstance(result, MCResult)
 
     def test_resume(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         r1 = sgc.run(temperatures=300, delta_mu=0.5,
-                      n_steps=3, progress=False)
-        r2 = sgc.resume(r1, n_steps=2, progress=False)
-        assert r2.n_steps == 2
+                      sweeps=3, progress=False)
+        r2 = sgc.resume(r1, sweeps=2, progress=False)
+        assert r2.sweeps == 2
         combined = r1.combine(r2)
-        assert combined.n_steps == 5
+        assert combined.sweeps == 5
 
     def test_package_result_produces_valid_checkpoint(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         result = sgc.run(temperatures=300, delta_mu=0.5,
-                         n_steps=2, progress=False)
+                         sweeps=2, progress=False)
         cp = result.checkpoint
         assert cp.structures is not None
         assert len(cp.conditions.temperatures) == 1
@@ -295,10 +295,10 @@ class TestSGCMCRun:
 class TestCanonicalMCRun:
     def test_minimal_run(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7, composition=0.5)
-        result = cmc.run(temperatures=300, n_steps=3, progress=False)
+                           burn_in=0, sweep_size=1, seed=7, composition=0.5)
+        result = cmc.run(temperatures=300, sweeps=3, progress=False)
         assert isinstance(result, MCResult)
-        assert result.n_steps == 3
+        assert result.sweeps == 3
 
     def test_proposal_methods(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
@@ -364,36 +364,36 @@ class TestHistogramRun:
 
     def test_sgcmc_run_histogram(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                     n_steps=5, progress=False)
+                     sweeps=5, progress=False)
         # bin_spec is {name: edges_array}, applied uniformly to all conditions
         bin_spec = self._bin_spec_from_result(r)
         hr = sgc.run_histogram(
             temperatures=300, delta_mu=0.5, bin_spec=bin_spec,
-            n_steps=3, progress=False)
+            sweeps=3, progress=False)
         assert isinstance(hr, HistogramResult)
 
     def test_cmc_run_histogram(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=7, composition=0.5)
-        r = cmc.run(temperatures=300, n_steps=5, progress=False)
+                           burn_in=0, sweep_size=1, seed=7, composition=0.5)
+        r = cmc.run(temperatures=300, sweeps=5, progress=False)
         bin_spec = self._bin_spec_from_result(r)
         hr = cmc.run_histogram(
             temperatures=300, bin_spec=bin_spec,
-            n_steps=3, progress=False)
+            sweeps=3, progress=False)
         assert isinstance(hr, HistogramResult)
 
     def test_resume_histogram(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                     n_steps=5, progress=False)
+                     sweeps=5, progress=False)
         bin_spec = self._bin_spec_from_result(r)
         hr = sgc.run_histogram(
             temperatures=300, delta_mu=0.5, bin_spec=bin_spec,
-            n_steps=3, progress=False)
-        hr2 = sgc.resume_histogram(hr, n_steps=2, progress=False)
+            sweeps=3, progress=False)
+        hr2 = sgc.resume_histogram(hr, sweeps=2, progress=False)
         assert isinstance(hr2, HistogramResult)
 
 
@@ -403,17 +403,17 @@ class TestHistogramRun:
 class TestObservablesDict:
     def test_dict_observables(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7,
+                     burn_in=0, sweep_size=1, seed=7,
                      observables={"energy": lambda a: a.get_potential_energy()})
         obs = sgc._resolve_observables()
         assert list(obs.keys()) == ["energy"]
 
     def test_run_with_dict_observables(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7,
+                     burn_in=0, sweep_size=1, seed=7,
                      observables={"energy": lambda a: a.get_potential_energy()})
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                     n_steps=2, progress=False)
+                     sweeps=2, progress=False)
         assert "energy" in r.observable_names
 
 
@@ -423,10 +423,10 @@ class TestObservablesDict:
 class TestMinimizeInRun:
     def test_run_with_minimize_volume(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7,
+                     burn_in=0, sweep_size=1, seed=7,
                      minimize="volume", min_steps=2)
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                     n_steps=2, progress=False)
+                     sweeps=2, progress=False)
         assert isinstance(r, MCResult)
 
 
@@ -447,14 +447,14 @@ class TestAutocorrFallback:
 class TestHistogramFactoryPerCondition:
     def test_per_condition_bin_spec(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                     n_steps=5, progress=False)
+                     sweeps=5, progress=False)
         # Use the full per-condition edges from bin()
         edges = r.bin(10).edges
         hr = sgc.run_histogram(
             temperatures=300, delta_mu=0.5, bin_spec=edges,
-            n_steps=3, progress=False)
+            sweeps=3, progress=False)
         assert isinstance(hr, HistogramResult)
 
 
@@ -478,9 +478,9 @@ class TestReplicaSwapRejection:
     def test_swap_can_be_rejected(self, au4):
         """Run with 2 temps; at least one swap attempt should be rejected."""
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=7)
+                     burn_in=0, sweep_size=1, seed=7)
         result = sgc.run(temperatures=[300, 1200], delta_mu=0.5,
-                         n_steps=10, progress=False)
+                         sweeps=10, progress=False)
         # If T swap rate < 1.0, at least one rejection happened
         rate = result.replica_swap_rates["T"]
         # Even if all accepted, the code path is tested by the run itself
@@ -503,23 +503,23 @@ class TestReplicaSwapRejection:
 
         temps = [300.0, 600.0, 1200.0]
         n_walkers = 2
-        n_steps = 300
+        sweeps = 300
         burn_in = 50
         dmu = 0.5
 
         joint = SGCMC(
             base=cell, elements=ELEMS, n_walkers=n_walkers,
-            burn_in=burn_in, thin=1, seed=11,
+            burn_in=burn_in, sweep_size=1, seed=11,
         ).run(temperatures=temps, delta_mu=dmu,
-              n_steps=n_steps, progress=False)
+              sweeps=sweeps, progress=False)
 
         isolated_means = []
         for i, T in enumerate(temps):
             r = SGCMC(
                 base=cell, elements=ELEMS, n_walkers=n_walkers,
-                burn_in=burn_in, thin=1, seed=23 + i,
+                burn_in=burn_in, sweep_size=1, seed=23 + i,
             ).run(temperatures=T, delta_mu=dmu,
-                  n_steps=n_steps, progress=False)
+                  sweeps=sweeps, progress=False)
             isolated_means.append(float(r.chains['energy'].mean()))
 
         joint_e = joint.chains['energy']  # (nT, 1, nW, nS)
@@ -540,9 +540,9 @@ class TestReplicaSwapRejection:
     def test_swap_with_zero_temperature_rejects(self, au4):
         """Replica exchange with T=0 must not always accept."""
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=42)
+                     burn_in=0, sweep_size=1, seed=42)
         result = sgc.run(temperatures=[0, 600], delta_mu=0.5,
-                         n_steps=200, progress=False)
+                         sweeps=200, progress=False)
         rate = result.replica_swap_rates["T"]
         assert rate < 1.0, f"T=0 replica swaps always accepted (rate={rate})"
 

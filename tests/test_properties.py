@@ -78,7 +78,7 @@ def mcresult_st(draw, max_temps=3, max_dmus=3, max_walkers=4, max_samples=30):
         acceptance_rates=rng.random((n_t, n_d, n_w)),
         replica_swap_rates={'T': rng.random(), 'dmu': rng.random()},
         checkpoint=cp,
-        n_steps=n_s,
+        sweeps=n_s,
     )
 
 
@@ -187,10 +187,10 @@ class TestMCResultProperties:
     @settings(max_examples=20, deadline=5000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_get_flat_length(self, result):
-        """Flat get returns n_walkers * n_steps samples."""
+        """Flat get returns n_walkers * sweeps samples."""
         E = result.get('energy')
         n_w = result.n_walkers
-        n_s = result.n_steps
+        n_s = result.sweeps
         assert len(E) == n_w * n_s
 
     @given(result=mcresult_st())
@@ -198,7 +198,7 @@ class TestMCResultProperties:
               suppress_health_check=[HealthCheck.too_slow])
     def test_get_per_walker_shape(self, result):
         E = result.get('energy', flat=False)
-        assert E.shape == (result.n_walkers, result.n_steps)
+        assert E.shape == (result.n_walkers, result.sweeps)
 
     @given(result=mcresult_st())
     @settings(max_examples=20, deadline=5000,
@@ -219,7 +219,7 @@ class TestMCResultProperties:
     @settings(max_examples=20, deadline=5000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_effective_sample_size_finite(self, result):
-        assume(result.n_steps >= 10)
+        assume(result.sweeps >= 10)
         neff = result.effective_sample_size('energy')
         assert neff.shape == (result.n_walkers,)
         assert np.all(np.isfinite(neff))
@@ -229,7 +229,7 @@ class TestMCResultProperties:
               suppress_health_check=[HealthCheck.too_slow])
     def test_pickle_round_trip(self, result):
         r2 = pickle.loads(pickle.dumps(result))
-        assert r2.n_steps == result.n_steps
+        assert r2.sweeps == result.sweeps
         assert r2.observable_names == result.observable_names
         for name in result.observable_names:
             np.testing.assert_array_equal(r2.chains[name],
@@ -277,11 +277,11 @@ class TestCombineProperties:
                 chains=chains,
                 acceptance_rates=np.full((1, 1, 2), 0.5),
                 replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, n_steps=n_s,
+                checkpoint=cp, sweeps=n_s,
             )
         a, b = make(seed_a, n_s_a), make(seed_b, n_s_b)
         c = a.combine(b)
-        assert c.n_steps == n_s_a + n_s_b
+        assert c.sweeps == n_s_a + n_s_b
 
     @given(
         seed_a=st.integers(0, 2**31),
@@ -299,7 +299,7 @@ class TestCombineProperties:
                 chains=chains,
                 acceptance_rates=np.full((1, 1, 2), 0.5),
                 replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, n_steps=n_s,
+                checkpoint=cp, sweeps=n_s,
             )
         a, b = make(seed_a), make(seed_b)
         c = a.combine(b)
@@ -320,11 +320,11 @@ class TestBinProperties:
     @settings(max_examples=15, deadline=10000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_bin_total_counts_equals_samples(self, result, n_bins):
-        """Total histogram counts must equal n_walkers * n_steps."""
+        """Total histogram counts must equal n_walkers * sweeps."""
         h = result.bin(n_bins)
         for key in h.counts:
             total = sum(c.sum() for c in h.counts[key]['energy'])
-            assert total == result.n_walkers * result.n_steps
+            assert total == result.n_walkers * result.sweeps
 
     @given(result=mcresult_st(max_temps=2, max_dmus=2),
            n_bins=st.integers(2, 20))
@@ -395,7 +395,7 @@ class TestHistogramCombineProperties:
                 chains=chains,
                 acceptance_rates=np.full((1, 1, 2), 0.5),
                 replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, n_steps=n_s,
+                checkpoint=cp, sweeps=n_s,
             )
 
         a, b = make(seed_a), make(seed_b)
@@ -462,5 +462,5 @@ class TestTableProperties:
         n_t = result.conditions.n_temps
         n_d = result.conditions.n_dmus
         n_w = result.n_walkers
-        n_s = result.n_steps
+        n_s = result.sweeps
         assert len(df) == n_t * n_d * n_w * n_s

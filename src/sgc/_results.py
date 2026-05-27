@@ -218,11 +218,11 @@ class MCResult:
     Access via ``result.get('n_Au')`` etc.
     """
 
-    chains: Dict[str, np.ndarray]          # {obs: ndarray(n_temps, n_dmus, n_walkers, n_steps, ...)}
+    chains: Dict[str, np.ndarray]          # {obs: ndarray(n_temps, n_dmus, n_walkers, sweeps, ...)}
     acceptance_rates: np.ndarray            # (n_temps, n_dmus, n_walkers)
     replica_swap_rates: Dict[str, float]    # {'T': rate, 'dmu': rate}
     checkpoint: Checkpoint
-    n_steps: int
+    sweeps: int
     expansion: Dict[str, Optional[List[str]]] = Factory(dict)
         # {parent_name: [expanded_keys] or None for scalars}
 
@@ -542,7 +542,7 @@ class MCResult:
             "══════════════════════════════════════════",
             "  Ensemble SGCMC — Run Summary",
             "══════════════════════════════════════════",
-            f"  Steps / walker     : {self.n_steps}",
+            f"  Steps / walker     : {self.sweeps}",
             f"  Grid               : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.n_walkers} walkers",
             f"  Temperatures       : {self.conditions.temperatures.tolist()} K",
             f"  Δμ values          : {self.conditions.delta_mus.tolist()} eV",
@@ -609,7 +609,7 @@ class MCResult:
             acceptance_rates=self.acceptance_rates,
             replica_swap_rates=self.replica_swap_rates,
             checkpoint=self.checkpoint,
-            n_steps=self.n_steps,
+            sweeps=self.sweeps,
             expansion=expansion,
         )
 
@@ -676,7 +676,7 @@ class MCResult:
             acceptance_rates=self.acceptance_rates,
             replica_swap_rates=self.replica_swap_rates,
             checkpoint=self.checkpoint,
-            n_steps=self.n_steps,
+            sweeps=self.sweeps,
             transformers=tr,
             expansion=self.expansion,
         )
@@ -803,7 +803,7 @@ class MCResult:
         first_obs = self.observable_names[0]
         n_prod = self.chains[first_obs].shape[3]
         return (
-            f"MCResult(n_steps={self.n_steps}, "
+            f"MCResult(sweeps={self.sweeps}, "
             f"n_production={n_prod}, "
             f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
             f"chains={self._format_chains()})"
@@ -845,7 +845,7 @@ class HistogramResult:
     acceptance_rates:   np.ndarray
     replica_swap_rates: Dict[str, float]
     checkpoint:         Checkpoint
-    n_steps:            int
+    sweeps:            int
 
     __digest__ = _attrs_digest
 
@@ -972,7 +972,7 @@ class HistogramResult:
             "══════════════════════════════════════════",
             "  Histogram SGCMC — Run Summary",
             "══════════════════════════════════════════",
-            f"  Steps / walker : {self.n_steps}",
+            f"  Steps / walker : {self.sweeps}",
             f"  Grid           : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.n_walkers} walkers",
             f"  Temperatures   : {self.conditions.temperatures.tolist()} K",
             f"  Δμ values      : {self.conditions.delta_mus.tolist()} eV",
@@ -1091,7 +1091,7 @@ class HistogramResult:
             acceptance_rates=self.acceptance_rates,
             replica_swap_rates=self.replica_swap_rates,
             checkpoint=self.checkpoint,
-            n_steps=self.n_steps,
+            sweeps=self.sweeps,
             transformers={k: v for k, v in self.transformers.items()
                           if k != name},
             expansion=expansion,
@@ -1114,7 +1114,7 @@ class HistogramResult:
         first_obs = self.observable_names[0] if self.observable_names else '?'
         n_bins = len(self.edges[first_key].get(first_obs, [None, None])) - 1
         return (
-            f"HistogramResult(n_steps={self.n_steps}, "
+            f"HistogramResult(sweeps={self.sweeps}, "
             f"n_bins≈{n_bins}, "
             f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
             f"observables={self._format_chains()})"

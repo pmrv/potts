@@ -35,22 +35,22 @@ class TestExecuteCache:
 
     def test_sgcmc_second_run_hits_cache(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=42)
+                     burn_in=0, sweep_size=1, seed=42)
         r1 = sgc.run(temperatures=300, delta_mu=0.5,
-                      n_steps=3, progress=False)
+                      sweeps=3, progress=False)
         ts1 = _last_timestart(EnsembleMC._execute)
         r2 = sgc.run(temperatures=300, delta_mu=0.5,
-                      n_steps=3, progress=False)
+                      sweeps=3, progress=False)
         ts2 = _last_timestart(EnsembleMC._execute)
         assert ts1 == ts2, "cache was overwritten instead of hit"
         np.testing.assert_array_equal(r1.get("energy"), r2.get("energy"))
 
     def test_canonical_second_run_hits_cache(self, au4):
         cmc = CanonicalMC(base=au4, elements=ELEMS, n_walkers=1,
-                           burn_in=0, thin=1, seed=42, composition=0.25)
-        r1 = cmc.run(temperatures=300, n_steps=3, progress=False)
+                           burn_in=0, sweep_size=1, seed=42, composition=0.25)
+        r1 = cmc.run(temperatures=300, sweeps=3, progress=False)
         ts1 = _last_timestart(EnsembleMC._execute)
-        r2 = cmc.run(temperatures=300, n_steps=3, progress=False)
+        r2 = cmc.run(temperatures=300, sweeps=3, progress=False)
         ts2 = _last_timestart(EnsembleMC._execute)
         assert ts1 == ts2, "cache was overwritten instead of hit"
         np.testing.assert_array_equal(r1.get("energy"), r2.get("energy"))
@@ -94,13 +94,13 @@ class TestParallelEndToEnd:
         As-completed is order-agnostic on the result write-back because
         each walker's slot is keyed by (t, d, w)."""
         kwargs = dict(base=au4, elements=ELEMS, n_walkers=2,
-                      burn_in=0, thin=1, seed=123)
+                      burn_in=0, sweep_size=1, seed=123)
         serial   = SGCMC(**kwargs, n_workers=1).run(
             temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
-            n_steps=6, progress=False)
+            sweeps=6, progress=False)
         parallel = SGCMC(**kwargs, n_workers=2).run(
             temperatures=[300.0, 500.0], delta_mu=[0.0, 0.4],
-            n_steps=6, progress=False)
+            sweeps=6, progress=False)
         for key in ('energy', 'n_Au', 'n_Cu'):
             np.testing.assert_allclose(
                 serial.get(key), parallel.get(key),
@@ -114,9 +114,9 @@ class TestParallelEndToEnd:
         atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 1)
         atoms.calc = _EMTWithDescriptors()
         sgc = SGCMC(base=atoms, elements=ELEMS, n_walkers=2,
-                    burn_in=0, thin=1, seed=7, n_workers=2)
+                    burn_in=0, sweep_size=1, seed=7, n_workers=2)
         r = sgc.run(temperatures=300.0, delta_mu=0.5,
-                    n_steps=4, progress=False)
+                    sweeps=4, progress=False)
         # descriptors → ndarray, stored under the single chain key.
         desc = r.get('descriptors')
         # 2 walkers × 4 steps concatenated, 1 descriptor channel.
@@ -130,9 +130,9 @@ class TestBinCache:
 
     def test_second_bin_hits_cache(self, au4):
         sgc = SGCMC(base=au4, elements=ELEMS, n_walkers=1,
-                     burn_in=0, thin=1, seed=99)
+                     burn_in=0, sweep_size=1, seed=99)
         result = sgc.run(temperatures=300, delta_mu=0.5,
-                          n_steps=5, progress=False)
+                          sweeps=5, progress=False)
         h1 = result.bin(13)
         ts1 = _last_timestart(MCResult.bin)
         h2 = result.bin(13)

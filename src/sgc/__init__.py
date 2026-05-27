@@ -17,7 +17,7 @@ Design
 
 - **MCResult** — frozen attrs class returned by ``run()``.  Holds every
   recorded observable chain indexed as ``chains[name]`` with shape
-  ``(n_temps, n_dmus, n_walkers, n_steps, ...)``, plus diagnostic methods
+  ``(n_temps, n_dmus, n_walkers, sweeps, ...)``, plus diagnostic methods
   (autocorrelation time, Gelman-Rubin R-hat, effective sample size).
 
 - **Observables** — a ``dict[str, Callable[[Atoms], Any]]`` mapping names
@@ -41,13 +41,13 @@ Design
 
 Usage
 -----
-    sampler = SGCMC(base, elements=('A', 'B'), burn_in=500, thin=5)
-    result  = sampler.run(temperatures=[300, 600, 1200], delta_mu=-0.1, n_steps=5000)
+    sampler = SGCMC(base, elements=('A', 'B'), burn_in=500, sweep_size=5)
+    result  = sampler.run(temperatures=[300, 600, 1200], delta_mu=-0.1, sweeps=5000)
 
     # Canonical MC (fixed composition):
-    cmc    = CanonicalMC(base, elements=('A', 'B'), burn_in=500, thin=5,
+    cmc    = CanonicalMC(base, elements=('A', 'B'), burn_in=500, sweep_size=5,
                          composition=0.25)
-    result = cmc.run(temperatures=[300, 600], n_steps=5000)
+    result = cmc.run(temperatures=[300, 600], sweeps=5000)
 
     E     = result.get('energy')                    # 300 K, all walkers, flat
     n_A   = result.get('n_A')

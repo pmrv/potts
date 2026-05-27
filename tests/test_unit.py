@@ -52,7 +52,7 @@ def _mcresult(n_temps=1, n_dmus=1, n_walkers=2, n_samples=20, seed=0):
         acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
         checkpoint=_checkpoint(n_temps, n_dmus, n_walkers),
-        n_steps=n_samples,
+        sweeps=n_samples,
     )
 
 
@@ -126,7 +126,7 @@ class TestMCResult:
         a = _mcresult(n_samples=10, seed=0)
         b = _mcresult(n_samples=5, seed=1)
         c = a.combine(b)
-        assert c.n_steps == 15
+        assert c.sweeps == 15
         E = c.get('energy')
         assert len(E) == 2 * 15  # 2 walkers × 15 samples
 
@@ -160,7 +160,7 @@ class TestMCResult:
     def test_pickle_round_trip(self):
         r = _mcresult(n_temps=2, n_dmus=2, n_walkers=3, n_samples=15)
         r2 = pickle.loads(pickle.dumps(r))
-        assert r2.n_steps == r.n_steps
+        assert r2.sweeps == r.sweeps
         assert r2.observable_names == r.observable_names
         np.testing.assert_array_equal(r2.acceptance_rates, r.acceptance_rates)
         np.testing.assert_array_equal(r2.chains['energy'], r.chains['energy'])
@@ -245,7 +245,7 @@ class TestBin:
         ha = a.bin(10)
         hb = b.bin(ha.edges)  # reuse edges
         hc = ha.combine(hb)
-        assert hc.n_steps == 40
+        assert hc.sweeps == 40
         # counts are actually summed
         key = next(iter(ha.counts))
         for w in range(2):
@@ -543,7 +543,7 @@ class TestDiagnosticEdges:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=20,
+            sweeps=20,
         )
         assert r.gelman_rubin('energy') == np.inf
 
@@ -584,7 +584,7 @@ class TestBinAdvanced:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=10,
+            sweeps=10,
         )
         h = r.bin(5)
         key = next(iter(h.counts))
@@ -603,7 +603,7 @@ class TestBinAdvanced:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=20,
+            sweeps=20,
         )
         h = r.bin(8)
         key = next(iter(h.counts))
@@ -645,7 +645,7 @@ class TestHistogramResultEdges:
     def test_pickle_round_trip(self):
         h = _mcresult(n_temps=2, n_samples=30).bin(10)
         h2 = pickle.loads(pickle.dumps(h))
-        assert h2.n_steps == h.n_steps
+        assert h2.sweeps == h.sweeps
         assert h2.observable_names == h.observable_names
         key = next(iter(h.counts))
         np.testing.assert_array_equal(h2.counts[key]['energy'][0],
@@ -664,7 +664,7 @@ class TestHistogramResultEdges:
             acceptance_rates=np.zeros((1, 1, 1)),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=1),
-            n_steps=0,
+            sweeps=0,
         )
         assert np.isnan(h.mean('energy'))
         assert np.isnan(h.std('energy'))
@@ -740,7 +740,7 @@ class TestTableEdges:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=10,
+            sweeps=10,
         )
         df = r.table(['energy', 'vec'], auto_thin=False)
         assert 'vec' in df.columns
@@ -758,7 +758,7 @@ class TestDiagnosticEdges2:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=0,
+            sweeps=0,
         )
         with pytest.raises(ValueError, match="No production"):
             r.gelman_rubin('energy')
@@ -784,7 +784,7 @@ class TestBinEdgeCases:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=10,
+            sweeps=10,
         )
         h = r.bin(5)
         key = next(iter(h.counts))
@@ -805,7 +805,7 @@ class TestBinEdgeCases:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=15,
+            sweeps=15,
         )
         edges = {
             'energy': np.linspace(-5, 5, 11),
@@ -831,7 +831,7 @@ class TestSummaryDiagnostics:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=1,
+            sweeps=1,
         )
         s = r.summary()
         assert 'Steps' in s
@@ -844,7 +844,7 @@ class TestCombineStats:
         a = _mcresult(n_samples=10)
         b = _mcresult(n_samples=30)
         stats = _combine_stats(a, b)
-        assert stats['n_steps'] == 40
+        assert stats['sweeps'] == 40
         # 10/40 * 0.5 + 30/40 * 0.5 = 0.5
         np.testing.assert_allclose(stats['acceptance_rates'], 0.5)
         assert stats['replica_swap_rates']['T'] == pytest.approx(0.6)
@@ -905,10 +905,10 @@ class TestMCAccumulator:
             acceptance_rates=np.array([[[0.5, 0.5]]]),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=2),
-            n_steps=1,
+            sweeps=1,
         )
         assert isinstance(result, MCResult)
-        assert result.n_steps == 1
+        assert result.sweeps == 1
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1022,7 +1022,7 @@ class TestHistogramAccumulator:
             acceptance_rates=np.array([[[0.5]]]),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(n_walkers=1),
-            n_steps=1,
+            sweeps=1,
         )
         assert isinstance(result, HistogramResult)
 
@@ -1042,7 +1042,7 @@ def _hist_result(n_walkers=2, n_bins=10):
         acceptance_rates=np.array([[[0.5] * n_walkers]]),
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
         checkpoint=_checkpoint(n_walkers=n_walkers),
-        n_steps=100,
+        sweeps=100,
     )
 
 
@@ -1078,7 +1078,7 @@ class TestHistogramResultExtended:
         c = a.combine(b)
         key = (300.0, 0.0)
         np.testing.assert_array_equal(c.counts[key]['energy'][0], 2)
-        assert c.n_steps == 200
+        assert c.sweeps == 200
 
     def test_drop_removes_observable(self):
         hr = _hist_result()
@@ -1114,7 +1114,7 @@ class TestHistogramResultExtended:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=cp,
-            n_steps=5,
+            sweeps=5,
         )
         with pytest.raises(ValueError, match='missing observable'):
             h.combine(mc)
@@ -1139,7 +1139,7 @@ class TestHistogramResultExtended:
                 ),
                 structures=[[[None] * 2]],
             ),
-            n_steps=5,
+            sweeps=5,
         )
         with pytest.raises(ValueError, match='condition grid mismatch'):
             h.combine(mc)
@@ -1171,7 +1171,7 @@ class TestSetstateMigration:
             'checkpoint': cp,
             'acceptance_rates': np.array([[[0.5, 0.5]]]),
             'replica_swap_rates': {'T': 0.0, 'dmu': 0.0},
-            'n_steps': 3,
+            'sweeps': 3,
         }
         result = MCResult.__new__(MCResult)
         result.__setstate__(state)
@@ -1204,7 +1204,7 @@ class TestGelmanRubinMultiDim:
         r = MCResult(chains=chains, checkpoint=cp,
                      acceptance_rates=np.array([[[0.5, 0.5]]]),
                      replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-                     n_steps=10)
+                     sweeps=10)
         rhat = r.gelman_rubin('vec')
         assert np.isfinite(rhat)
         assert rhat > 0

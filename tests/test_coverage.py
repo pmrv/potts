@@ -45,7 +45,7 @@ def _make_mc(n_temps=1, n_dmus=1, n_walkers=2, n_samples=20, seed=0,
         acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
         checkpoint=_ckpt(n_temps, n_dmus, n_walkers),
-        n_steps=n_samples,
+        sweeps=n_samples,
     )
     if expansion is not None:
         kwargs['expansion'] = expansion
@@ -73,7 +73,7 @@ class TestMCResultExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None, 'comp': ['n_Au']},
         )
         # _expand_keys via samples()
@@ -101,7 +101,7 @@ class TestMCResultExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None,
                        'descriptors': ['d_0', 'd_1', 'd_2']},
         )
@@ -142,7 +142,7 @@ class TestMCResultDropExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None, 'descriptors': ['d_0', 'd_1']},
         )
         r2 = r.drop('descriptors')
@@ -160,7 +160,7 @@ class TestMCResultDropExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None, 'descriptors': ['d_0', 'd_1']},
         )
         r2 = r.drop('d_0')
@@ -177,7 +177,7 @@ class TestMCResultDropExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None, 'descriptors': ['d_0']},
         )
         r2 = r.drop('d_0')
@@ -199,7 +199,7 @@ class TestSummaryAutocorrException:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=20,
+            sweeps=20,
         )
         s = r.summary()
         assert isinstance(s, str)
@@ -220,7 +220,7 @@ class TestSummaryAutocorrException:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=5,
+            sweeps=5,
         )
         s = r.summary()
         # Must not raise.
@@ -244,7 +244,7 @@ class TestBinVectorTransformer:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=10,
+            sweeps=10,
             expansion={'energy': None,
                        'descriptors': ['descriptors_0',
                                        'descriptors_1',
@@ -273,7 +273,7 @@ class TestSetStateTuple:
         # Create a blank instance bypassing __init__, then call __setstate__.
         new = MCResult.__new__(MCResult)
         new.__setstate__(state)
-        assert new.n_steps == r.n_steps
+        assert new.sweeps == r.sweeps
         assert 'energy' in new.chains
 
 
@@ -295,7 +295,7 @@ def _make_hist(n_temps=1, n_dmus=1, n_walkers=2, n_bins=8, expansion=None):
         acceptance_rates=np.full((n_temps, n_dmus, n_walkers), 0.5),
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
         checkpoint=_ckpt(n_temps, n_dmus, n_walkers),
-        n_steps=n_bins,
+        sweeps=n_bins,
         transformers={},
     )
     if expansion is not None:
@@ -360,7 +360,7 @@ class TestHistogramDropExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=4,
+            sweeps=4,
             transformers={},
             expansion={'energy': None,
                        'desc': ['d_0', 'd_1']},
@@ -381,7 +381,7 @@ class TestHistogramDropExpansion:
             acceptance_rates=np.full((1, 1, 2), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
-            n_steps=4,
+            sweeps=4,
             transformers={},
             expansion={'energy': None, 'desc': ['d_0']},
         )
@@ -479,11 +479,11 @@ class TestSamplerInternals:
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
         sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=2,
-                    burn_in=0, thin=1, seed=0, n_workers=2)
+                    burn_in=0, sweep_size=1, seed=0, n_workers=2)
         # 1 step is enough to enter the parallel branch
         r = sgc.run(temperatures=300, delta_mu=0.5,
-                    n_steps=1, progress=False)
-        assert r.n_steps == 1
+                    sweeps=1, progress=False)
+        assert r.sweeps == 1
 
     def test_histogram_factory_per_condition(self):
         """Pass a per-condition bin spec (keyed by (T, dmu)) to cover
@@ -495,13 +495,13 @@ class TestSamplerInternals:
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
         sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], n_walkers=1,
-                    burn_in=0, thin=1, seed=0)
+                    burn_in=0, sweep_size=1, seed=0)
         # per-condition bin spec
         bin_spec = {
             (300.0, 0.5): {'energy': np.linspace(-100, 100, 8)},
         }
         h = sgc.run_histogram(temperatures=300, delta_mu=0.5,
-                              bin_spec=bin_spec, n_steps=2, progress=False)
+                              bin_spec=bin_spec, sweeps=2, progress=False)
         assert (300.0, 0.5) in h.counts
 
 

@@ -207,7 +207,7 @@ class TestTableConstantObservableRegression:
     def test_table_ignores_constant_observable(self):
         """When one chain is constant (e.g. volume in fixed-cell MC),
         ``table(auto_thin=True)`` should still return roughly
-        n_steps / τ_real rows per walker, not just 1.
+        sweeps / τ_real rows per walker, not just 1.
 
         Regression for the bug where a constant observable's NaN/n-valued
         τ propagated through ``max(...)`` and collapsed every row.
@@ -215,14 +215,14 @@ class TestTableConstantObservableRegression:
         from sgc import MCResult, Conditions, Checkpoint
 
         # An "energy" chain that's mildly correlated (AR(1) φ=0.5),
-        # n_walkers=2, n_steps=2000. A second observable "volume" is
+        # n_walkers=2, sweeps=2000. A second observable "volume" is
         # constant — must not drive thinning.
-        n_steps, n_walkers = 2000, 2
+        sweeps, n_walkers = 2000, 2
         chains = {
             'energy': np.stack(
-                [_ar1(0.5, n_steps, seed=s) for s in range(n_walkers)]
+                [_ar1(0.5, sweeps, seed=s) for s in range(n_walkers)]
             )[np.newaxis, np.newaxis],  # (1, 1, nW, nS)
-            'volume': np.full((1, 1, n_walkers, n_steps), 543.338496),
+            'volume': np.full((1, 1, n_walkers, sweeps), 543.338496),
         }
         cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
         cp = Checkpoint(cond, [[[None] * n_walkers]])
@@ -231,7 +231,7 @@ class TestTableConstantObservableRegression:
             acceptance_rates=np.full((1, 1, n_walkers), 0.5),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=cp,
-            n_steps=n_steps,
+            sweeps=sweeps,
         )
         # τ for AR(1) φ=0.5 is 3 → stride ≈ 3 → ~666 rows / walker.
         df = r.table(auto_thin=True)

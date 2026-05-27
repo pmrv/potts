@@ -119,9 +119,9 @@ def _compute_observable_values(observables, struct, energy):
 # ═══════════════════════════════════════════════════════════════
 # Walker inner loop — free function, no access to sampler state
 # ═══════════════════════════════════════════════════════════════
-def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
+def _run_walker(struct, energy, beta, dmu, rng, sweeps, cfg,
                 attach_worker_calc=False, record_observables=False):
-    """Run *n_steps* MC moves for one walker at fixed (β, Δμ).
+    """Run *sweeps* MC moves for one walker at fixed (β, Δμ).
 
     Self-contained: all state is passed in and returned.  No access to
     the sampler instance or any shared mutable state is needed, so this
@@ -138,7 +138,7 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
     dmu : float
         Chemical-potential difference μ_B − μ_A in eV.
     rng : numpy.random.Generator
-    n_steps : int
+    sweeps : int
         Number of MC moves to perform.
     proposal_methods : list[callable]
         Each callable has signature ``(struct, rng) ->
@@ -166,7 +166,7 @@ def _run_walker(struct, energy, beta, dmu, rng, n_steps, cfg,
     n_proposed = n_accepted = 0
     proposal_fns = cfg.proposal_fns
     n_methods    = len(proposal_fns)
-    for _ in range(n_steps):
+    for _ in range(sweeps):
         counts_before = Counter(struct.symbols)
         proposal_fn   = proposal_fns[rng.integers(n_methods)]
         result = proposal_fn(struct, rng, cfg.elements,
@@ -245,7 +245,7 @@ class EnsembleMC(ABC):
         ``None`` -> all defaults.
     burn_in : int
         Steps to discard from the start.
-    thin : int
+    sweep_size : int
         MC moves per sweep.  One sample is recorded per production
         sweep; replica exchange is attempted after each sweep.
     minimize : 'full' | 'volume' | None
@@ -257,7 +257,7 @@ class EnsembleMC(ABC):
     base: Any = field(converter=_copy_atoms)
     elements: Sequence = field(converter=np.asarray)
     burn_in: int = 0
-    thin: int = 1
+    sweep_size: int = 1
     n_walkers: int = 4
     observables: Optional[Dict[str, Callable] | List[str] | str] = field(
         default=None, converter=_normalise_observables)
@@ -366,7 +366,7 @@ class EnsembleMC(ABC):
     def resume(
         self,
         result: 'MCResult | HistogramResult',
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         progress: bool = True,
     ) -> 'MCResult':
         """
@@ -380,7 +380,7 @@ class EnsembleMC(ABC):
         return self._execute(
             temps=cp.conditions.temperatures,
             delta_mus=cp.conditions.delta_mus,
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=0,
             progress=progress,
             initial_structures=cp.structures,
@@ -390,7 +390,7 @@ class EnsembleMC(ABC):
     def resume_histogram(
         self,
         result: 'HistogramResult',
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         progress: bool = True,
     ) -> 'HistogramResult':
         """
@@ -408,7 +408,7 @@ class EnsembleMC(ABC):
         return self._execute(
             temps=cp.conditions.temperatures,
             delta_mus=cp.conditions.delta_mus,
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=0,
             progress=progress,
             initial_structures=cp.structures,
@@ -527,12 +527,12 @@ class EnsembleMC(ABC):
             return True
         return False
 
-    def _mc_sweep(self, thin,
+    def _mc_sweep(self, sweep_size,
                   betas, delta_mus, structures, energies,
                   rngs, rng_swap, n_accepted, n_proposed,
                   accumulator, n_temps, n_dmus, n_walkers,
                   executor, cfg, record):
-        """One full sweep: *thin* MC moves per walker, then replica exchange.
+        """One full sweep: *sweep_size* MC moves per walker, then replica exchange.
 
         When *record* is True the final state of each walker is passed to the
         accumulator.  Returns ``(t_acc, t_att, dmu_acc, dmu_att)`` replica-
@@ -555,7 +555,7 @@ class EnsembleMC(ABC):
                         _apply(t, d, w, *_run_walker(
                             structures[t][d][w], energies[t, d, w],
                             betas[t], delta_mus[d], rngs[t][d][w],
-                            thin, cfg,
+                            sweep_size, cfg,
                             attach_worker_calc=False,
                             record_observables=record))
         else:
@@ -572,7 +572,7 @@ class EnsembleMC(ABC):
                                 structures[t][d][w].copy(),
                                 energies[t, d, w],
                                 betas[t], delta_mus[d], rngs[t][d][w],
-                                thin, cfg, True, record): (t, d, w)
+                                sweep_size, cfg, True, record): (t, d, w)
                 for t in range(n_temps)
                 for d in range(n_dmus)
                 for w in range(n_walkers)
@@ -688,7 +688,7 @@ class EnsembleMC(ABC):
     @staticmethod
     def _package_result(accumulator, n_accepted, n_proposed, structures,
                         temps, delta_mus, elements, comp_grid,
-                        n_temps, n_dmus, n_walkers, n_steps,
+                        n_temps, n_dmus, n_walkers, sweeps,
                         t_accepts, t_attempts, dmu_accepts, dmu_attempts,
                         expansion):
         """Bundle mutable state into a frozen result object."""
@@ -718,7 +718,7 @@ class EnsembleMC(ABC):
                 'dmu': dmu_accepts / dmu_attempts if dmu_attempts > 0 else 0.0,
             },
             checkpoint=checkpoint,
-            n_steps=n_steps,
+            sweeps=sweeps,
             expansion=expansion,
         )
 
@@ -727,7 +727,7 @@ class EnsembleMC(ABC):
         self,
         temps: np.ndarray,
         delta_mus: np.ndarray,
-        n_steps: int,
+        sweeps: int,
         burn_in: int,
         progress: bool,
         initial_structures: Optional[List[List[List[Any]]]],
@@ -735,7 +735,7 @@ class EnsembleMC(ABC):
         composition: Optional[float] = None,
     ) -> 'MCResult | HistogramResult':
         elements  = self.elements
-        thin      = self.thin
+        sweep_size = self.sweep_size
         with np.errstate(divide='ignore'):
             betas = np.where(temps > 0, 1.0 / (kB * temps), np.inf)
         n_temps   = len(temps)
@@ -773,7 +773,7 @@ class EnsembleMC(ABC):
             observables, expansion, chain_keys, temps, delta_mus, n_walkers)
 
         t_accepts = t_attempts = dmu_accepts = dmu_attempts = 0
-        total_sweeps = burn_in + n_steps
+        total_sweeps = burn_in + sweeps
 
         # ── main loop ─────────────────────────────────────────
         iterator = (tqdm(range(total_sweeps), desc="MC ensemble")
@@ -781,7 +781,7 @@ class EnsembleMC(ABC):
 
         for sweep in iterator:
             ta, tat, da, dat = self._mc_sweep(
-                thin,
+                sweep_size,
                 betas, delta_mus, structures, energies,
                 rngs, rng_swap, n_accepted, n_proposed,
                 accumulator, n_temps, n_dmus, n_walkers,
@@ -796,7 +796,7 @@ class EnsembleMC(ABC):
         return self._package_result(
             accumulator, n_accepted, n_proposed, structures,
             temps, delta_mus, elements, comp_grid,
-            n_temps, n_dmus, n_walkers, n_steps,
+            n_temps, n_dmus, n_walkers, sweeps,
             t_accepts, t_attempts, dmu_accepts, dmu_attempts,
             expansion=expansion,
         )
@@ -857,7 +857,7 @@ class SGCMC(EnsembleMC):
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         delta_mu: float | list[float] | npt.NDArray[float],
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         progress: bool = True,
     ) -> 'MCResult':
         """
@@ -870,7 +870,7 @@ class SGCMC(EnsembleMC):
         ----------
         temperatures : float or sequence (K).
         delta_mu     : Δμ = μ_B − μ_A (eV), scalar or sequence.
-        n_steps      : Production steps per walker (excluding burn-in).
+        sweeps      : Production steps per walker (excluding burn-in).
         progress     : Show tqdm bar.
         """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
@@ -878,7 +878,7 @@ class SGCMC(EnsembleMC):
         return self._execute(
             temps=temps,
             delta_mus=dmus,
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
@@ -890,7 +890,7 @@ class SGCMC(EnsembleMC):
         temperatures: float | list[float] | npt.NDArray[float],
         delta_mu: float | list[float] | npt.NDArray[float],
         bin_spec: dict,
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
     ) -> 'HistogramResult':
@@ -900,7 +900,7 @@ class SGCMC(EnsembleMC):
         return self._execute(
             temps=temps,
             delta_mus=dmus,
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
@@ -943,7 +943,7 @@ class CanonicalMC(EnsembleMC):
     def run(
         self,
         temperatures: float | list[float] | npt.NDArray[float],
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         progress: bool = True,
     ) -> 'MCResult':
         """
@@ -952,14 +952,14 @@ class CanonicalMC(EnsembleMC):
         Parameters
         ----------
         temperatures : float or sequence (K).
-        n_steps      : Production steps per walker (excluding burn-in).
+        sweeps      : Production steps per walker (excluding burn-in).
         progress     : Show tqdm bar.
         """
         temps = np.atleast_1d(np.asarray(temperatures, dtype=float))
         return self._execute(
             temps=temps,
             delta_mus=np.zeros(1),
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,
@@ -971,7 +971,7 @@ class CanonicalMC(EnsembleMC):
         self,
         temperatures: float | list[float] | npt.NDArray[float],
         bin_spec: dict,
-        n_steps: int = 5000,
+        sweeps: int = 5000,
         transformers: Optional[dict] = None,
         progress: bool = True,
     ) -> 'HistogramResult':
@@ -980,7 +980,7 @@ class CanonicalMC(EnsembleMC):
         return self._execute(
             temps=temps,
             delta_mus=np.zeros(1),
-            n_steps=n_steps,
+            sweeps=sweeps,
             burn_in=self.burn_in,
             progress=progress,
             initial_structures=None,

@@ -98,7 +98,7 @@ def _condition_key(keys, T, dmu) -> Tuple[float, float]:
 def _combine_stats(self_result, other_result) -> dict:
     """Weighted-average acceptance rates and swap rates for combine()."""
     from sgc._results import Checkpoint
-    ow, nw = self_result.n_steps, other_result.n_steps
+    ow, nw = self_result.sweeps, other_result.sweeps
     total = ow + nw
     return dict(
         acceptance_rates=(
@@ -114,7 +114,7 @@ def _combine_stats(self_result, other_result) -> dict:
             self_result.conditions,
             other_result.checkpoint.structures,
         ),
-        n_steps=total,
+        sweeps=total,
     )
 
 
