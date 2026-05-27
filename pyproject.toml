@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=68", "setuptools_scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "sgc"
-version = "0.4.0"
+dynamic = ["version"]
 description = "Ensemble Semi-Grand Canonical Monte Carlo for binary alloys"
 requires-python = ">=3.11"
 dependencies = [
@@ -22,6 +22,13 @@ sgc = "sgc.__main__:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Version is derived from the git tag at build time (e.g. v0.4.0 → 0.4.0).
+# Between tags, builds get a dev version like 0.4.0.dev3+gabcdef. Writing
+# the resolved version to src/sgc/_version.py exposes it at runtime via
+# `from sgc._version import __version__` (also via importlib.metadata).
+[tool.setuptools_scm]
+version_file = "src/sgc/_version.py"
 
 [tool.pytest.ini_options]
 addopts = "-m 'not slow'"

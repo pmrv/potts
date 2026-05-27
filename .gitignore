@@ -3,3 +3,4 @@
 *egg-info*
 docs/_build/
 benchmark/results/
+src/sgc/_version.py
