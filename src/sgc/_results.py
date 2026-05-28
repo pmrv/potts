@@ -100,6 +100,66 @@ def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
 
 
 # ═══════════════════════════════════════════════════════════════
+# GridKey — one point on the sampling grid, keyed by physical value
+# ═══════════════════════════════════════════════════════════════
+def _coord_converter(coords) -> Tuple[Tuple[str, float], ...]:
+    return tuple(sorted((str(k), float(v)) for k, v in coords))
+
+
+@frozen
+class GridKey:
+    """An order-independent set of named thermodynamic coordinates.
+
+    Identifies one point on the sampling grid by its *physical* values,
+    not by a grid index, so the same physical point hashes to the same
+    key across independent runs.  Axes are open-ended: a semi-grand run
+    carries ``temperature`` and ``delta_mu``; a canonical run carries
+    only ``temperature`` (the μ axis is structurally absent, not null).
+
+    Examples
+    --------
+    >>> GridKey.of(temperature=300.0, delta_mu=0.5)   # semi-grand
+    >>> GridKey.of(temperature=300.0)                 # canonical
+    """
+
+    coords: Tuple[Tuple[str, float], ...] = field(converter=_coord_converter)
+
+    __digest__ = _attrs_digest
+
+    @classmethod
+    def of(cls, **kw) -> 'GridKey':
+        return cls(tuple(kw.items()))
+
+    def __getitem__(self, name: str) -> float:
+        for k, v in self.coords:
+            if k == name:
+                return v
+        raise KeyError(name)
+
+    def __contains__(self, name: str) -> bool:
+        return any(k == name for k, _ in self.coords)
+
+    def get(self, name: str, default=None):
+        for k, v in self.coords:
+            if k == name:
+                return v
+        return default
+
+    @property
+    def temperature(self) -> float:
+        return self['temperature']
+
+    @property
+    def delta_mu(self) -> Optional[float]:
+        """Δμ in eV, or ``None`` for canonical (no μ axis)."""
+        return self.get('delta_mu')
+
+    def __repr__(self) -> str:
+        inner = ', '.join(f'{k}={v:g}' for k, v in self.coords)
+        return f'GridKey({inner})'
+
+
+# ═══════════════════════════════════════════════════════════════
 # Conditions — thermodynamic grid
 # ═══════════════════════════════════════════════════════════════
 @frozen(eq=False)
@@ -131,6 +191,30 @@ class Conditions:
     @property
     def n_dmus(self) -> int:
         return len(self.delta_mus)
+
+    @property
+    def is_canonical(self) -> bool:
+        """True when there is no μ axis (canonical ensemble)."""
+        return self.n_dmus == 0
+
+    def key(self, T=None, dmu=None) -> 'GridKey':
+        """Resolve a physical (T, Δμ) to its :class:`GridKey`.
+
+        ``None`` defaults to the first value along that axis.  For
+        canonical conditions the μ axis is absent and *dmu* is ignored.
+        """
+        T = float(self.temperatures[0]) if T is None else float(T)
+        if self.is_canonical:
+            return GridKey.of(temperature=T)
+        dmu = float(self.delta_mus[0]) if dmu is None else float(dmu)
+        return GridKey.of(temperature=T, delta_mu=dmu)
+
+    def grid_keys(self) -> List['GridKey']:
+        """All :class:`GridKey`\\ s in row-major (T, then Δμ) order."""
+        if self.is_canonical:
+            return [GridKey.of(temperature=float(T)) for T in self.temperatures]
+        return [GridKey.of(temperature=float(T), delta_mu=float(d))
+                for T in self.temperatures for d in self.delta_mus]
 
 
 # ═══════════════════════════════════════════════════════════════

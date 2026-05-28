@@ -68,6 +68,7 @@ from sgc._util import (
     _minimize_structure,
 )
 from sgc._results import (
+    GridKey,
     Conditions,
     Checkpoint,
     SnoopResult,
@@ -88,6 +89,7 @@ from sgc._snoop import snoop
 
 __all__ = [
     'kB',
+    'GridKey',
     'Conditions',
     'Checkpoint',
     'SnoopResult',

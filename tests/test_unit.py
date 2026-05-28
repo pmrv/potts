@@ -5,7 +5,7 @@ import pytest
 from collections import Counter
 
 from sgc import (
-    MCResult, HistogramResult, Conditions, Checkpoint,
+    GridKey, MCResult, HistogramResult, Conditions, Checkpoint,
     _run_walker, _integrated_autocorr, _tau_stride,
     _normalise_edges, _condition_key, _combine_stats,
     _MCAccumulator, _HistogramAccumulator,
@@ -54,6 +54,49 @@ def _mcresult(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0):
         checkpoint=_checkpoint(n_temps, n_dmus, walkers),
         sweeps=n_samples,
     )
+
+
+# ═══════════════════════════════════════════════════════════════
+# GridKey
+# ═══════════════════════════════════════════════════════════════
+
+class TestGridKey:
+    def test_order_independent_eq_and_hash(self):
+        a = GridKey.of(temperature=300.0, delta_mu=0.5)
+        b = GridKey.of(delta_mu=0.5, temperature=300.0)
+        assert a == b
+        assert hash(a) == hash(b)
+        assert {a: 1}[b] == 1
+
+    def test_accessors(self):
+        k = GridKey.of(temperature=300.0, delta_mu=0.5)
+        assert k.temperature == 300.0
+        assert k.delta_mu == 0.5
+        assert k['delta_mu'] == 0.5
+        assert 'delta_mu' in k
+
+    def test_canonical_has_no_mu(self):
+        k = GridKey.of(temperature=300.0)
+        assert k.delta_mu is None
+        assert 'delta_mu' not in k
+        assert k != GridKey.of(temperature=300.0, delta_mu=0.0)
+
+    def test_int_float_coercion(self):
+        assert GridKey.of(temperature=300) == GridKey.of(temperature=300.0)
+
+    def test_conditions_grid_keys(self):
+        c = _conditions(2, 2)
+        keys = c.grid_keys()
+        assert len(keys) == 4
+        assert keys[0] == c.key(T=c.temperatures[0], dmu=c.delta_mus[0])
+
+    def test_conditions_canonical_keys(self):
+        c = Conditions([300.0, 500.0], [], np.full((2, 0), np.nan), ['Au', 'Pt'])
+        assert c.is_canonical
+        keys = c.grid_keys()
+        assert keys == [GridKey.of(temperature=300.0),
+                        GridKey.of(temperature=500.0)]
+        assert c.key(T=300.0).delta_mu is None
 
 
 # ═══════════════════════════════════════════════════════════════
