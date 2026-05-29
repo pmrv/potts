@@ -22,7 +22,7 @@ Dependencies: numpy, scipy, pandas, tqdm, ase, fleche, click.
 ```python
 from ase.build import bulk
 from ase.calculators.emt import EMT
-from sgc import SGCMC, CanonicalMC, snoop
+from potts import Semigrand, Canonical, snoop
 
 atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 2)
 atoms.calc = EMT()
@@ -31,7 +31,7 @@ atoms.calc = EMT()
 sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=7)
 
 # 2. Run semi-grand canonical MC
-sampler = SGCMC(
+sampler = Semigrand(
     base=atoms,
     elements=("Au", "Cu"),
     walkers=4,
@@ -58,7 +58,7 @@ print(f"N_eff: {result.effective_sample_size().sum():.0f}")
 
 ## Ensembles
 
-### Semi-grand canonical (`SGCMC`)
+### Semi-grand canonical (`Semigrand`)
 
 Fixed total atom count N. Each MC step randomly picks between a
 **transmutation** (flip one atom's identity, changes composition) and a
@@ -73,7 +73,7 @@ log alpha = -beta * (dE - dmu * dn_B)
 where `dn_B` is the change in the count of element B.
 
 ```python
-sampler = SGCMC(
+sampler = Semigrand(
     base=atoms,
     elements=("Au", "Cu"),
     walkers=4,
@@ -89,13 +89,13 @@ result = sampler.run(
 )
 ```
 
-### Canonical (`CanonicalMC`)
+### Canonical (`Canonical`)
 
 Fixed composition. Only Kawasaki pair-swap moves are used so the
 B-fraction is exactly conserved throughout.
 
 ```python
-sampler = CanonicalMC(
+sampler = Canonical(
     base=atoms,
     elements=("Au", "Cu"),
     walkers=4,
@@ -108,7 +108,7 @@ result = sampler.run(temperatures=[300, 600], n_steps=5000)
 
 ## Parallel tempering
 
-Passing multiple temperatures (or multiple `delta_mu` values for SGCMC)
+Passing multiple temperatures (or multiple `delta_mu` values for Semigrand)
 activates replica exchange. After every sweep, adjacent rungs attempt a
 swap:
 
@@ -138,7 +138,7 @@ sp.dg          # fitted sigmoid midpoint (eV)
 sp.c_grid      # predicted B-fractions at each grid point
 ```
 
-Pass the result to `SGCMC(..., snoop_result=sp)` to seed walkers at
+Pass the result to `Semigrand(..., snoop_result=sp)` to seed walkers at
 their predicted equilibrium compositions, significantly reducing
 burn-in.
 
@@ -207,7 +207,7 @@ By default, four observables are recorded:
 Custom observables can be passed as a dict:
 
 ```python
-sampler = SGCMC(
+sampler = Semigrand(
     base=atoms,
     elements=("Au", "Cu"),
     observables={
@@ -224,7 +224,7 @@ produces chains `n_Au` and `n_Cu`).
 Pass a **list of names** to select a subset of the defaults:
 
 ```python
-sampler = SGCMC(base=atoms, elements=("Au", "Cu"), observables=["energy", "counts"])
+sampler = Semigrand(base=atoms, elements=("Au", "Cu"), observables=["energy", "counts"])
 ```
 
 ## Relaxation
@@ -232,7 +232,7 @@ sampler = SGCMC(base=atoms, elements=("Au", "Cu"), observables=["energy", "count
 Optional cell-aware relaxation after each accepted move:
 
 ```python
-sampler = SGCMC(
+sampler = Semigrand(
     base=atoms,
     elements=("Au", "Cu"),
     minimize="full",     # or "volume" (atoms fixed, cell relaxed)
@@ -285,19 +285,19 @@ Run `sgc run --help` for all options.
 | `min_steps` | 100 | Max relaxation steps |
 | `seed` | None | RNG seed for reproducibility |
 | `workers` | 1 | Worker processes (>1 uses joblib loky) |
-| `pair_swap` | True | Kawasaki swaps (SGCMC only) |
-| `snoop_result` | None | `SnoopResult` for composition seeding (SGCMC only) |
-| `composition` | *required* | B-fraction (CanonicalMC only) |
+| `pair_swap` | True | Kawasaki swaps (Semigrand only) |
+| `snoop_result` | None | `SnoopResult` for composition seeding (Semigrand only) |
+| `composition` | *required* | B-fraction (Canonical only) |
 
 ## Package structure
 
 ```
-src/sgc/
+src/potts/
     __init__.py        # public API re-exports
     __main__.py        # CLI (click)
     _util.py           # constants, helpers, diagnostics
     _results.py        # Conditions, Checkpoint, SnoopResult, MCResult, HistogramResult
     _accumulators.py   # _MCAccumulator, _HistogramAccumulator
-    _samplers.py       # EnsembleMC, SGCMC, CanonicalMC
+    _samplers.py       # Ensemble, Semigrand, Canonical
     _snoop.py          # snoop()
 ```

@@ -88,7 +88,7 @@ def _integrated_autocorr(x: np.ndarray, c: float = 5.0) -> float:
 
 def _combine_stats(self_result, other_result) -> dict:
     """Weighted-average acceptance rates and swap rates for combine()."""
-    from sgc._results import Checkpoint
+    from potts._results import Checkpoint
     ow, nw = self_result.sweeps, other_result.sweeps
     total = ow + nw
     return dict(

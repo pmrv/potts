@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sgc._util import (
+from potts._util import (
     _integrated_autocorr,
     _tau_stride,
     _thin_stride,
@@ -212,7 +212,7 @@ class TestTableConstantObservableRegression:
         Regression for the bug where a constant observable's NaN/n-valued
         τ propagated through ``max(...)`` and collapsed every row.
         """
-        from sgc import MCResult, Conditions, Checkpoint
+        from potts import MCResult, Conditions, Checkpoint
 
         # An "energy" chain that's mildly correlated (AR(1) φ=0.5),
         # walkers=2, sweeps=2000. A second observable "volume" is

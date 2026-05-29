@@ -43,8 +43,8 @@ length 1.
 | `_try_replica_swap` | `(n_B1-n_B2)(beta2*dmu2 - beta1*dmu1)` | `dn_vec @ (beta2*dmu_vec2 - beta1*dmu_vec1)` |
 | `_set_composition` | `[A]*(N-n_B) + [B]*n_B` | multinomial allocation across K species |
 | `_guess_composition` / `dg` | sigmoid `1/(1+exp[beta(dg-dmu)])` | softmax over K species |
-| `CanonicalMC.composition` | single float (B-fraction) | length K-1 vector or length K simplex |
-| `SGCMC.dg` | scalar | shape `(K-1,)` vector |
+| `Canonical.composition` | single float (B-fraction) | length K-1 vector or length K simplex |
+| `Semigrand.dg` | scalar | shape `(K-1,)` vector |
 | CLI `--dmu`, `--elements` | `--elements Au,Pt`, `--dmu` one float | `--elements Au,Cu,Pt`, `--dmu` takes K-1 values per grid point |
 
 ### Low / already general
@@ -116,7 +116,7 @@ Changes:
 4. `_run_walker`: no signature change needed — dmu is already an opaque
    argument passed through to log_accept_fn.
 
-5. Internal normalisation: in `_execute` and `SGCMC.run`, wrap
+5. Internal normalisation: in `_execute` and `Semigrand.run`, wrap
    `delta_mus = np.atleast_2d(delta_mus)` so that a 1-D array `[0.3, 0.5, 0.7]`
    becomes shape `(3, 1)` for binary, while `[[0.3, 0.1], [0.5, 0.2]]`
    stays `(2, 2)` for ternary.
@@ -179,7 +179,7 @@ Changes:
 
 5. Invert softmax to get dmu vectors at each grid point.
 
-6. `SGCMC.dg`: becomes `Optional[np.ndarray]` shape `(K-1,)`.
+6. `Semigrand.dg`: becomes `Optional[np.ndarray]` shape `(K-1,)`.
 
 Tests: snoop with K=3 on EMT.  Verify grid covers the simplex.
 
@@ -195,7 +195,7 @@ Tests: snoop with K=3 on EMT.  Verify grid covers the simplex.
    `round(c_j * N)` atoms of species j, adjusting the reference species
    to keep the total at N.
 
-4. `CanonicalMC.composition`: accept a float (K=2) or a sequence of K-1
+4. `Canonical.composition`: accept a float (K=2) or a sequence of K-1
    fractions (K>2).  Internally always store as ndarray.
 
 5. Plotting helpers: ternary diagrams (via python-ternary or matplotlib

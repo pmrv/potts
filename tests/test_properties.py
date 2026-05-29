@@ -1,4 +1,4 @@
-"""Hypothesis property-based tests for sgc internals."""
+"""Hypothesis property-based tests for potts internals."""
 import pickle
 import numpy as np
 import pytest
@@ -6,7 +6,7 @@ from hypothesis import given, assume, settings, HealthCheck
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from sgc import (
+from potts import (
     GridKey, MCResult, HistogramResult, Conditions, Checkpoint,
     _integrated_autocorr, _tau_stride, _normalise_edges,
     _combine_stats,

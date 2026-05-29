@@ -4,13 +4,13 @@ API Reference
 Samplers
 --------
 
-.. autoclass:: sgc.SGCMC
+.. autoclass:: sgc.Semigrand
    :members: run, run_histogram, resume, resume_histogram
 
-.. autoclass:: sgc.CanonicalMC
+.. autoclass:: sgc.Canonical
    :members: run, run_histogram, resume, resume_histogram
 
-.. autoclass:: sgc.EnsembleMC
+.. autoclass:: sgc.Ensemble
    :members:
 
 Snoop

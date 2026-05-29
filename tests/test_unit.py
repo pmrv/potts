@@ -1,10 +1,10 @@
-"""Unit tests for sgc internals — no simulations, no external calculators."""
+"""Unit tests for potts internals — no simulations, no external calculators."""
 import pickle
 import numpy as np
 import pytest
 from collections import Counter
 
-from sgc import (
+from potts import (
     GridKey, MCResult, HistogramResult, Conditions, Checkpoint,
     _run_walker, _integrated_autocorr, _tau_stride,
     _normalise_edges, _combine_stats,
@@ -394,7 +394,7 @@ class TestRunWalker:
         return proposal
 
     def _cfg(self, proposal_fns):
-        from sgc._samplers import _WalkerCfg
+        from potts._samplers import _WalkerCfg
         return _WalkerCfg(
             proposal_fns=tuple(proposal_fns),
             elements=np.array(['Au', 'Pt']),

@@ -1,8 +1,8 @@
-*/*.pyc
-*/__pycache__
+*.pyc
+__pycache__/
 *egg-info*
 docs/_build/
 benchmark/results/
-src/sgc/_version.py
+src/potts/_version.py
 fleche/
 build/

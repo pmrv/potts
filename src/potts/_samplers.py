@@ -1,4 +1,4 @@
-"""MC sampler classes: EnsembleMC (ABC), SGCMC, CanonicalMC."""
+"""MC sampler classes: Ensemble (ABC), Semigrand, Canonical."""
 from __future__ import annotations
 
 import numpy as np
@@ -14,15 +14,15 @@ import fleche as fl
 from ase.calculators.singlepoint import SinglePointCalculator
 from tqdm.auto import tqdm
 
-from sgc._util import (
+from potts._util import (
     kB, _attrs_digest, _default_observables, _randomise_composition,
     _minimize_structure, _normalise_edges,
 )
-from sgc._results import (
+from potts._results import (
     GridKey, Conditions, Checkpoint, SnoopResult, MCResult, HistogramResult,
     _normalise_percondition_bins,
 )
-from sgc._accumulators import _MCAccumulator, _HistogramAccumulator, _grid_key
+from potts._accumulators import _MCAccumulator, _HistogramAccumulator, _grid_key
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -199,7 +199,7 @@ def _run_walker(struct, energy, beta, dmu, rng, sweeps, cfg,
 
 
 # ═══════════════════════════════════════════════════════════════
-# Converters for EnsembleMC fields
+# Converters for Ensemble fields
 # ═══════════════════════════════════════════════════════════════
 def _copy_atoms(base):
     """Defensive copy of an ASE Atoms, preserving the calculator."""
@@ -219,10 +219,10 @@ def _normalise_observables(obs):
 
 
 # ═══════════════════════════════════════════════════════════════
-# EnsembleMC — base sampler (plumbing only)
+# Ensemble — base sampler (plumbing only)
 # ═══════════════════════════════════════════════════════════════
 @frozen(eq=False, repr=False)
-class EnsembleMC(ABC):
+class Ensemble(ABC):
     """
     Immutable base sampler: algorithmic parameters and execution plumbing.
 
@@ -837,10 +837,10 @@ class EnsembleMC(ABC):
 
 
 # ═══════════════════════════════════════════════════════════════
-# SGCMC — semi-grand canonical sampler
+# Semigrand — semi-grand canonical sampler
 # ═══════════════════════════════════════════════════════════════
 @frozen(eq=False)
-class SGCMC(EnsembleMC):
+class Semigrand(Ensemble):
     """
     Semi-grand canonical MC (fixed N, T, Δμ).
 
@@ -950,10 +950,10 @@ class SGCMC(EnsembleMC):
 
 
 # ═══════════════════════════════════════════════════════════════
-# CanonicalMC — canonical sampler
+# Canonical — canonical sampler
 # ═══════════════════════════════════════════════════════════════
 @frozen(eq=False)
-class CanonicalMC(EnsembleMC):
+class Canonical(Ensemble):
     """
     Canonical MC (fixed N, V, T, composition).
 

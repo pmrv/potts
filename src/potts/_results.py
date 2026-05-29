@@ -8,7 +8,7 @@ import fleche as fl
 from attrs import frozen, field, Factory
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from sgc._util import (
+from potts._util import (
     _attrs_digest, _as_float_array, _tau_stride, _thin_stride,
     _integrated_autocorr, _combine_stats, _normalise_edges,
 )
@@ -192,7 +192,7 @@ class Conditions:
     compositions  : 2-D array, shape ``(n_temps, n_dmus)``.
                     Fraction of element B used to seed walkers at each
                     grid point.  ``nan`` where no hint was available
-                    (e.g. SGCMC without a ``dg`` estimate).
+                    (e.g. Semigrand without a ``dg`` estimate).
     elements      : 1-D array of two element symbols, e.g. ``['A', 'B']``.
     """
 
@@ -314,7 +314,7 @@ class SnoopResult:
 @frozen(eq=False, repr=False)
 class MCResult:
     """
-    Immutable container returned by :meth:`EnsembleSGCMC.run`.
+    Immutable container returned by :meth:`Ensemble.run`.
 
     Chain keys are the *expanded* names: if an observable returned a
     dict during the probe step, each dict key becomes its own chain.
@@ -657,7 +657,7 @@ class MCResult:
         lines = [
             "",
             "══════════════════════════════════════════",
-            "  Ensemble SGCMC — Run Summary",
+            "  Ensemble Semigrand — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker     : {self.sweeps}",
             f"  Grid               : {grid}",
@@ -932,8 +932,8 @@ class HistogramResult:
     ``HistogramResult`` bins each recorded value on-the-fly so memory
     usage is *O(n_bins * n_keys * grid)* regardless of run length.
 
-    Produced by :meth:`EnsembleSGCMC.run_histogram`; resumed by
-    :meth:`EnsembleSGCMC.resume_histogram`, which continues from the
+    Produced by :meth:`Ensemble.run_histogram`; resumed by
+    :meth:`Ensemble.resume_histogram`, which continues from the
     preserved final walker structures and sums the new counts into the
     existing histograms.
 
@@ -1084,7 +1084,7 @@ class HistogramResult:
         lines = [
             "",
             "══════════════════════════════════════════",
-            "  Histogram SGCMC — Run Summary",
+            "  Histogram Semigrand — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker : {self.sweeps}",
             f"  Grid           : {grid}",

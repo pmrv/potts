@@ -1,4 +1,4 @@
-"""Targeted tests to fill coverage gaps in src/sgc.
+"""Targeted tests to fill coverage gaps in src/potts.
 
 These tests intentionally exercise narrow code paths missed by the
 broader unit/integration suites.
@@ -8,11 +8,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sgc import (
+from potts import (
     MCResult, HistogramResult, Conditions, Checkpoint, SnoopResult,
     _HistogramAccumulator,
 )
-from sgc._results import MCResult as _MC, HistogramResult as _HR
+from potts._results import MCResult as _MC, HistogramResult as _HR
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -421,7 +421,7 @@ class TestHistogramDropExpansion:
 
 class TestAutocorrFallback:
     def test_returns_last_tau_when_no_window(self):
-        from sgc._util import _integrated_autocorr
+        from potts._util import _integrated_autocorr
         # Highly autocorrelated short sequence (linear trend): the
         # windowed condition `M >= c * taus[M]` never triggers within
         # the loop, exercising the fallback `return taus[-1]`.
@@ -452,12 +452,12 @@ class TestSamplerInternals:
         """delta == 0 → early return 0.0 (covers _samplers.py:397)."""
         from ase.build import bulk
         from ase.calculators.emt import EMT
-        from sgc import SGCMC
+        from potts import Semigrand
         from collections import Counter
 
         atoms = bulk('Au', cubic=True).repeat((2, 2, 2))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=1)
+        sgc = Semigrand(base=atoms, elements=['Au', 'Cu'], walkers=1)
         counts_before = Counter({'Au': 30, 'Cu': 2})
         # identical counts, identical energy → delta = 0
         out = sgc._compute_log_accept(
@@ -468,43 +468,43 @@ class TestSamplerInternals:
         assert out == 0.0
 
     def test_canonical_guess_composition_returns_none(self):
-        """CanonicalMC._guess_composition always returns None (covers :819)."""
+        """Canonical._guess_composition always returns None (covers :819)."""
         from ase.build import bulk
         from ase.calculators.emt import EMT
-        from sgc import CanonicalMC
+        from potts import Canonical
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        cmc = CanonicalMC(base=atoms, elements=['Au', 'Cu'], walkers=1,
+        cmc = Canonical(base=atoms, elements=['Au', 'Cu'], walkers=1,
                           composition=0.5)
         assert cmc._guess_composition(300.0, 0.0) is None
 
     def test_worker_init_caps_threads(self):
         """Directly invoke the loky worker init hook."""
-        from sgc._samplers import _worker_init
+        from potts._samplers import _worker_init
         _worker_init(1, None)  # should not raise
 
     def test_make_executor_returns_none_when_serial(self):
-        from sgc._samplers import EnsembleMC
-        assert EnsembleMC._make_executor(1, None) is None
+        from potts._samplers import Ensemble
+        assert Ensemble._make_executor(1, None) is None
 
     def test_make_executor_builds_pool_when_parallel(self):
-        from sgc._samplers import EnsembleMC
-        ex = EnsembleMC._make_executor(2, None)
+        from potts._samplers import Ensemble
+        ex = Ensemble._make_executor(2, None)
         assert ex is not None
         # don't actually submit work here — just builds the executor
         # to cover _make_executor body (lines 572-575).
 
     def test_parallel_executor_path(self):
-        """Run a minimal SGCMC with workers=2 to hit executor.submit
+        """Run a minimal Semigrand with workers=2 to hit executor.submit
         + as_completed in _mc_sweep (covers :472-483).
         """
         from ase.build import bulk
         from ase.calculators.emt import EMT
-        from sgc import SGCMC
+        from potts import Semigrand
 
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=2,
+        sgc = Semigrand(base=atoms, elements=['Au', 'Cu'], walkers=2,
                     burn_in=0, sweep_size=1, seed=0)
         # 1 step is enough to enter the parallel branch
         r = sgc.run(temperatures=300, delta_mu=0.5,
@@ -516,11 +516,11 @@ class TestSamplerInternals:
         the _per_condition branch in _histogram_factory (samplers:331)."""
         from ase.build import bulk
         from ase.calculators.emt import EMT
-        from sgc import SGCMC
+        from potts import Semigrand
 
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
-        sgc = SGCMC(base=atoms, elements=['Au', 'Cu'], walkers=1,
+        sgc = Semigrand(base=atoms, elements=['Au', 'Cu'], walkers=1,
                     burn_in=0, sweep_size=1, seed=0)
         # per-condition bin spec
         bin_spec = {
@@ -528,7 +528,7 @@ class TestSamplerInternals:
         }
         h = sgc.run_histogram(temperatures=300, delta_mu=0.5,
                               bin_spec=bin_spec, sweeps=2, progress=False)
-        from sgc import GridKey
+        from potts import GridKey
         assert GridKey.of(temperature=300.0, delta_mu=0.5) in h.counts
 
 
@@ -537,7 +537,7 @@ class TestSnoopMinimize:
         """snoop(minimize='full') hits the relaxation branch (snoop.py:71)."""
         from ase.build import bulk
         from ase.calculators.emt import EMT
-        from sgc import snoop
+        from potts import snoop
 
         atoms = bulk('Au', cubic=True).repeat((1, 1, 1))
         atoms.calc = EMT()
@@ -549,7 +549,7 @@ class TestSnoopMinimize:
 
 class TestHistogramAccumulatorBranches:
     def test_record_skips_obs_not_in_edges_scalar(self):
-        from sgc import GridKey
+        from potts import GridKey
         temps = np.array([300.0])
         dmus = np.zeros(1)
         key = GridKey.of(temperature=300.0, delta_mu=0.0)
@@ -572,7 +572,7 @@ class TestHistogramAccumulatorBranches:
         assert 'extra' not in acc.counts[key]
 
     def test_record_skips_expanded_key_not_in_edges(self):
-        from sgc import GridKey
+        from potts import GridKey
         temps = np.array([300.0])
         dmus = np.zeros(1)
         key = GridKey.of(temperature=300.0, delta_mu=0.0)

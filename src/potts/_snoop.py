@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import fleche as fl
 
-from sgc._util import kB, _minimize_structure
-from sgc._results import SnoopResult
+from potts._util import kB, _minimize_structure
+from potts._results import SnoopResult
 
 
 @fl.fleche(hash_code=True)
@@ -22,7 +22,7 @@ def snoop(base, elements, temperature=1000.0, n=7,
 
     to estimate where each composition lives.  Returns *n* Δμ values
     equi-spaced in predicted composition *c*, suitable for passing
-    directly to :meth:`EnsembleSGCMC.run` as the ``delta_mu`` grid.
+    directly to :meth:`Ensemble.run` as the ``delta_mu`` grid.
 
     The three estimates of the sigmoid midpoint Δg are:
 

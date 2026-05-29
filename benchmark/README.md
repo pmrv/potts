@@ -20,8 +20,8 @@ Inspect them with `snakeviz` or `python -m pstats`.
 | Name         | What it does                                        |
 |--------------|-----------------------------------------------------|
 | `snoop`      | Δμ reconnaissance on 8-atom EMT cell                |
-| `run_sgcmc`  | SGCMC.run: 2T × 3Δμ × 2 walkers × 200 steps       |
-| `run_cmc`    | CanonicalMC.run: 2T × 2 walkers × 200 steps        |
+| `run_sgcmc`  | Semigrand.run: 2T × 3Δμ × 2 walkers × 200 steps       |
+| `run_cmc`    | Canonical.run: 2T × 2 walkers × 200 steps        |
 | `bin`        | MCResult.bin(50) on a 4-walker × 1000-step result   |
 | `table`      | MCResult.table on a 2T × 2Δμ × 4-walker × 500 run  |
 | `run_walker` | Raw _run_walker loop (10k steps, fake calculator)    |
@@ -33,8 +33,8 @@ calculator.
 
 ```
 snoop                              0.011s
-SGCMC.run (2T×3dmu×2w×200)       39.606s
-CanonicalMC.run (2T×2w×200)      13.379s
+Semigrand.run (2T×3dmu×2w×200)       39.606s
+Canonical.run (2T×2w×200)      13.379s
 MCResult.bin(50)                   0.070s
 MCResult.table (2T×2dmu×4w×500)    0.008s
 _run_walker (10k steps)            0.022s
@@ -42,7 +42,7 @@ _run_walker (10k steps)            0.022s
 
 ## Profile summary
 
-Nearly all time in `SGCMC.run` is spent in the ASE calculator:
+Nearly all time in `Semigrand.run` is spent in the ASE calculator:
 
 ```
   44%  neighborlist.build (Python neighbor list construction)

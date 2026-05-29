@@ -9,7 +9,7 @@ from click.testing import CliRunner
 
 # Import cli without invoking it (the module has an
 # `if __name__ == '__main__': cli()` guard).
-from sgc.__main__ import (
+from potts.__main__ import (
     cli, _load_structure, _load_calc, _load_result, _save,
     _fmt_floats, _result_stem, _print_settings, _add_options,
     _sgc_cache,
@@ -24,9 +24,9 @@ class TestModuleAsMain:
     def test_run_as_main(self, monkeypatch):
         """Exercise the `if __name__ == '__main__': cli()` guard."""
         import runpy
-        monkeypatch.setattr('sys.argv', ['sgc', '--help'])
+        monkeypatch.setattr('sys.argv', ['potts', '--help'])
         with pytest.raises(SystemExit) as exc:
-            runpy.run_module('sgc.__main__', run_name='__main__')
+            runpy.run_module('potts.__main__', run_name='__main__')
         assert exc.value.code == 0
 
 

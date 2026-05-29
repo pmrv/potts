@@ -10,10 +10,10 @@ a ladder of temperatures.
 
 Design
 ------
-- **EnsembleMC** — frozen attrs base class holding algorithmic parameters
+- **Ensemble** — frozen attrs base class holding algorithmic parameters
   (walkers, steps, thinning, relaxation, RNG seed, ...).  Physical conditions
   are passed to ``run()``; the same sampler instance can be reused.
-  **SGCMC** (semi-grand canonical) and **CanonicalMC** are concrete subclasses.
+  **Semigrand** (semi-grand canonical) and **Canonical** are concrete subclasses.
 
 - **MCResult** — frozen attrs class returned by ``run()``.  Holds every
   recorded observable chain indexed as ``chains[name]`` with shape
@@ -41,11 +41,11 @@ Design
 
 Usage
 -----
-    sampler = SGCMC(base, elements=('A', 'B'), burn_in=500, sweep_size=5)
+    sampler = Semigrand(base, elements=('A', 'B'), burn_in=500, sweep_size=5)
     result  = sampler.run(temperatures=[300, 600, 1200], delta_mu=-0.1, sweeps=5000)
 
     # Canonical MC (fixed composition):
-    cmc    = CanonicalMC(base, elements=('A', 'B'), burn_in=500, sweep_size=5,
+    cmc    = Canonical(base, elements=('A', 'B'), burn_in=500, sweep_size=5,
                          composition=0.25)
     result = cmc.run(temperatures=[300, 600], sweeps=5000)
 
@@ -56,7 +56,7 @@ Usage
     df    = result.table(['energy', 'n_A', 'n_B'])  # long-form DataFrame
 """
 
-from sgc._util import (
+from potts._util import (
     kB,
     _integrated_autocorr,
     _tau_stride,
@@ -66,7 +66,7 @@ from sgc._util import (
     _randomise_composition,
     _minimize_structure,
 )
-from sgc._results import (
+from potts._results import (
     GridKey,
     Conditions,
     Checkpoint,
@@ -74,17 +74,17 @@ from sgc._results import (
     MCResult,
     HistogramResult,
 )
-from sgc._accumulators import (
+from potts._accumulators import (
     _MCAccumulator,
     _HistogramAccumulator,
 )
-from sgc._samplers import (
-    EnsembleMC,
-    SGCMC,
-    CanonicalMC,
+from potts._samplers import (
+    Ensemble,
+    Semigrand,
+    Canonical,
     _run_walker,
 )
-from sgc._snoop import snoop
+from potts._snoop import snoop
 
 __all__ = [
     'kB',
@@ -94,8 +94,8 @@ __all__ = [
     'SnoopResult',
     'MCResult',
     'HistogramResult',
-    'EnsembleMC',
-    'SGCMC',
-    'CanonicalMC',
+    'Ensemble',
+    'Semigrand',
+    'Canonical',
     'snoop',
 ]

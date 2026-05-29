@@ -10,8 +10,8 @@ timings.
 Workloads
 ---------
 1. snoop              — 4-atom cell, EMT
-2. SGCMC.run          — 4-atom cell, 2T×3dmu×2w, 200 steps
-3. CanonicalMC.run    — 4-atom cell, 2T×2w, 200 steps
+2. Semigrand.run          — 4-atom cell, 2T×3dmu×2w, 200 steps
+3. Canonical.run    — 4-atom cell, 2T×2w, 200 steps
 4. MCResult.bin       — bin a 1000-sample result into 50 bins
 5. MCResult.table     — build a long-form DataFrame
 6. _run_walker        — raw inner loop, 1000 steps
@@ -36,8 +36,8 @@ import numpy as np
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
-from sgc import (
-    SGCMC, CanonicalMC, snoop, MCResult, _run_walker,
+from potts import (
+    Semigrand, Canonical, snoop, MCResult, _run_walker,
 )
 
 # ── helpers ──────────────────────────────────────────────────
@@ -104,7 +104,7 @@ def bench_snoop(profile=False):
 def bench_run_sgcmc(profile=False):
     atoms = _atoms()
     sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=3)
-    sampler = SGCMC(
+    sampler = Semigrand(
         base=atoms, elements=("Au", "Cu"),
         walkers=2, burn_in=50, thin=5, seed=0, snoop_result=sp,
     )
@@ -114,12 +114,12 @@ def bench_run_sgcmc(profile=False):
             temperatures=[600, 1200], delta_mu=sp.delta_mus,
             n_steps=200, progress=False,
         )
-    return _timed("SGCMC.run (2T×3dmu×2w×200)", go, profile=profile)
+    return _timed("Semigrand.run (2T×3dmu×2w×200)", go, profile=profile)
 
 
 def bench_run_cmc(profile=False):
     atoms = _atoms()
-    sampler = CanonicalMC(
+    sampler = Canonical(
         base=atoms, elements=("Au", "Cu"),
         walkers=2, burn_in=50, thin=5, seed=0,
         composition=0.5,
@@ -128,13 +128,13 @@ def bench_run_cmc(profile=False):
     def go():
         return sampler.run(temperatures=[600, 1200],
                            n_steps=200, progress=False)
-    return _timed("CanonicalMC.run (2T×2w×200)", go, profile=profile)
+    return _timed("Canonical.run (2T×2w×200)", go, profile=profile)
 
 
 def bench_bin(profile=False):
     """Bin a moderately-sized MCResult."""
     atoms = _atoms()
-    sampler = SGCMC(
+    sampler = Semigrand(
         base=atoms, elements=("Au", "Cu"),
         walkers=4, burn_in=0, thin=1, seed=0,
     )
@@ -147,7 +147,7 @@ def bench_bin(profile=False):
 def bench_table(profile=False):
     """Build a long-form DataFrame from a moderately-sized result."""
     atoms = _atoms()
-    sampler = SGCMC(
+    sampler = Semigrand(
         base=atoms, elements=("Au", "Cu"),
         walkers=4, burn_in=0, thin=1, seed=0,
         observables=["energy", "counts"],

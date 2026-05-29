@@ -5,7 +5,7 @@ import numpy as np
 from attrs import define, field
 from typing import Any, Dict
 
-from sgc._results import MCResult, HistogramResult, GridKey
+from potts._results import MCResult, HistogramResult, GridKey
 
 
 def _grid_key(temps, delta_mus, t, d, canonical) -> GridKey:

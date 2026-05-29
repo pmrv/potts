@@ -17,7 +17,7 @@ Minimal example
 
    from ase.build import bulk
    from ase.calculators.emt import EMT
-   from sgc import SGCMC, snoop
+   from sgc import Semigrand, snoop
 
    atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 2)
    atoms.calc = EMT()
@@ -26,7 +26,7 @@ Minimal example
    sp = snoop(atoms, elements=("Au", "Cu"), temperature=800, n=7)
 
    # 2. Run semi-grand canonical MC
-   sampler = SGCMC(
+   sampler = Semigrand(
        base=atoms,
        elements=("Au", "Cu"),
        n_walkers=4,
@@ -50,11 +50,11 @@ Minimal example
 Ensembles
 ---------
 
-**Semi-grand canonical** (``SGCMC``): fixed total N, variable composition.
+**Semi-grand canonical** (``Semigrand``): fixed total N, variable composition.
 Each step randomly picks between a transmutation (flip one atom) and a
 Kawasaki pair swap (exchange two unlike atoms).
 
-**Canonical** (``CanonicalMC``): fixed composition.  Only pair-swap moves,
+**Canonical** (``Canonical``): fixed composition.  Only pair-swap moves,
 so the B-fraction is exactly conserved.
 
 

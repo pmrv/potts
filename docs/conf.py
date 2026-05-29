@@ -1,6 +1,6 @@
 """Sphinx configuration for sgc documentation."""
 
-project = "sgc"
+project = "potts"
 author = ""
 release = "0.3.0"
 

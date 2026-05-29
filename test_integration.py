@@ -8,7 +8,7 @@ import numpy as np
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
-from sgc import SGCMC, CanonicalMC, snoop
+from potts import Semigrand, Canonical, snoop
 
 # ── tiny structure ────────────────────────────────────────
 atoms = bulk("Au", "fcc", a=4.08) * (2, 2, 2)  # 32 atoms
@@ -22,9 +22,9 @@ print(f"  delta_mus= {sp.delta_mus}")
 print(f"  c_grid   = {sp.c_grid}")
 assert len(sp.delta_mus) == 5
 
-# ── 2. SGCMC run ─────────────────────────────────────────
-print("\n=== SGCMC.run ===")
-sgc = SGCMC(
+# ── 2. Semigrand run ─────────────────────────────────────────
+print("\n=== Semigrand.run ===")
+sgc = Semigrand(
     base=atoms,
     elements=("Au", "Cu"),
     walkers=2,
@@ -76,9 +76,9 @@ print(f"  observables: {list(hist.edges[first_cond].keys())}")
 assert len(hist.edges) > 0
 assert len(hist.edges[first_cond]) > 0
 
-# ── 5. CanonicalMC run ───────────────────────────────────
-print("\n=== CanonicalMC.run ===")
-cmc = CanonicalMC(
+# ── 5. Canonical run ───────────────────────────────────
+print("\n=== Canonical.run ===")
+cmc = Canonical(
     base=atoms,
     elements=("Au", "Cu"),
     walkers=2,

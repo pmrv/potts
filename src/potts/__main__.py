@@ -1,5 +1,5 @@
-"""CLI entry point for the sgc package."""
-from sgc import SGCMC, CanonicalMC, snoop
+"""CLI entry point for the potts package."""
+from potts import Semigrand, Canonical, snoop
 
 import os
 import pickle
@@ -151,7 +151,7 @@ def _run_epochs(sampler, first_result, epochs, bins, sweeps, outdir, stem,
 
 # ── fleche cache setup ────────────────────────────────────
 
-_DEFAULT_CACHE_DIR = os.path.join('.sgc', 'cache')
+_DEFAULT_CACHE_DIR = os.path.join('.potts', 'cache')
 
 def _sgc_cache(cache_dir: str) -> fl.caches.BaseCache:
     """Build a persistent fleche cache rooted under *cache_dir*."""
@@ -248,7 +248,7 @@ def run_sgc(structure, temperatures, dmu, elements, pair_swap,
         seed=seed,
         outdir=outdir,
     )
-    sampler = SGCMC(
+    sampler = Semigrand(
         base=atoms,
         elements=elems,
         burn_in=burn_in,
@@ -312,7 +312,7 @@ def run_cmc(structure, temperatures, composition, elements,
         seed=seed,
         outdir=outdir,
     )
-    sampler = CanonicalMC(
+    sampler = Canonical(
         base=atoms,
         elements=elems,
         burn_in=burn_in,
@@ -366,7 +366,7 @@ def resume(result_file, structure, calc, sweeps, workers, outdir, progress):
         workers=workers,
         outdir=outdir,
     )
-    sampler = SGCMC(
+    sampler = Semigrand(
         base=atoms,
         elements=cond.elements.tolist(),
         walkers=prev.walkers,
