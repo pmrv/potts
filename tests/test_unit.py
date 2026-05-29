@@ -7,7 +7,7 @@ from collections import Counter
 from sgc import (
     GridKey, MCResult, HistogramResult, Conditions, Checkpoint,
     _run_walker, _integrated_autocorr, _tau_stride,
-    _normalise_edges, _condition_key, _combine_stats,
+    _normalise_edges, _combine_stats,
     _MCAccumulator, _HistogramAccumulator,
 )
 
@@ -31,25 +31,45 @@ def _checkpoint(n_temps=1, n_dmus=1, walkers=2):
     return Checkpoint(cond, structs)
 
 
+def _single_key(walkers=2):
+    """The lone GridKey used by single-point synthetic results."""
+    return _conditions(1, 1).grid_keys()[0]
+
+
 def _flat_chains(obs_dict, walkers=2):
-    """Build flat chains {name: ndarray(1,1,nW,nS)} from {name: [[w0], [w1]]}."""
-    result = {}
-    for name, walker_lists in obs_dict.items():
-        arr = np.array(walker_lists)  # (nW, nS)
-        result[name] = arr[np.newaxis, np.newaxis]  # (1, 1, nW, nS)
-    return result
+    """Build grid-major chains {GridKey: {name: ndarray(nW, nS)}} for the
+    single-point grid from {name: [[w0], [w1]]}."""
+    key = _single_key(walkers)
+    bucket = {name: np.array(walker_lists)  # (nW, nS)
+              for name, walker_lists in obs_dict.items()}
+    return {key: bucket}
+
+
+def _single_point_chains(obs_dict):
+    """Wrap {name: ndarray(nW, nS, ...)} into grid-major form for the
+    single (1, 1) grid point: {GridKey: {name: ndarray}}."""
+    return {_single_key(): {name: np.asarray(v) for name, v in obs_dict.items()}}
+
+
+def _single_rates(walkers=2, value=0.5):
+    return {_single_key(): np.full(walkers, value)}
 
 
 def _mcresult(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0):
     """Synthetic MCResult with random energy chains."""
     rng = np.random.default_rng(seed)
-    chains = {
-        'energy': rng.normal(size=(n_temps, n_dmus, walkers, n_samples)),
-        'n_Au':   rng.integers(0, 10, size=(n_temps, n_dmus, walkers, n_samples)).astype(float),
-    }
+    cond = _conditions(n_temps, n_dmus)
+    chains = {}
+    rates = {}
+    for key in cond.grid_keys():
+        chains[key] = {
+            'energy': rng.normal(size=(walkers, n_samples)),
+            'n_Au':   rng.integers(0, 10, size=(walkers, n_samples)).astype(float),
+        }
+        rates[key] = np.full(walkers, 0.5)
     return MCResult(
         chains=chains,
-        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
+        acceptance_rates=rates,
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
         checkpoint=_checkpoint(n_temps, n_dmus, walkers),
         sweeps=n_samples,
@@ -162,7 +182,8 @@ class TestMCResult:
         dmu = r.conditions.delta_mus[1]
         E = r.get('energy', T=T, dmu=dmu)
         # verify we got the right condition's data
-        expect = r.chains['energy'][1, 1].reshape(-1)
+        key = r.conditions.key(T=T, dmu=dmu)
+        expect = r.chains[key]['energy'].reshape(-1)
         np.testing.assert_array_equal(E, expect)
 
     def test_combine(self):
@@ -178,17 +199,20 @@ class TestMCResult:
         b = _mcresult(n_samples=10, seed=1)
         c = a.combine(b)
         # per-walker chains are concatenated along step axis
+        key = _single_key()
         for w in range(2):
-            expect = np.concatenate([a.chains['energy'][0, 0, w],
-                                     b.chains['energy'][0, 0, w]])
-            np.testing.assert_array_equal(c.chains['energy'][0, 0, w], expect)
+            expect = np.concatenate([a.chains[key]['energy'][w],
+                                     b.chains[key]['energy'][w]])
+            np.testing.assert_array_equal(c.chains[key]['energy'][w], expect)
 
     def test_combine_averages_acceptance(self):
         a = _mcresult(n_samples=10)
         b = _mcresult(n_samples=10)
         c = a.combine(b)
+        key = _single_key()
         np.testing.assert_allclose(
-            c.acceptance_rates, 0.5 * a.acceptance_rates + 0.5 * b.acceptance_rates)
+            c.acceptance_rates[key],
+            0.5 * a.acceptance_rates[key] + 0.5 * b.acceptance_rates[key])
 
     def test_drop(self):
         r = _mcresult()
@@ -205,8 +229,11 @@ class TestMCResult:
         r2 = pickle.loads(pickle.dumps(r))
         assert r2.sweeps == r.sweeps
         assert r2.observable_names == r.observable_names
-        np.testing.assert_array_equal(r2.acceptance_rates, r.acceptance_rates)
-        np.testing.assert_array_equal(r2.chains['energy'], r.chains['energy'])
+        for key in r.acceptance_rates:
+            np.testing.assert_array_equal(r2.acceptance_rates[key],
+                                          r.acceptance_rates[key])
+            np.testing.assert_array_equal(r2.chains[key]['energy'],
+                                          r.chains[key]['energy'])
 
     def test_auto_thin(self):
         r = _mcresult(walkers=2, n_samples=100)
@@ -264,8 +291,8 @@ class TestBin:
     def test_bin_produces_per_condition_edges(self):
         r = _mcresult(n_temps=2, n_dmus=2, n_samples=30)
         h = r.bin(10)
-        # edges keyed by (T, dmu) tuples
-        assert all(isinstance(k, tuple) for k in h.edges)
+        # edges keyed by GridKeys
+        assert all(isinstance(k, GridKey) for k in h.edges)
         assert len(h.edges) == 4  # 2×2
 
     def test_bin_counts_sum_to_samples(self):
@@ -315,8 +342,8 @@ class TestHistogramResult:
     def test_get_specific_condition(self, hist):
         keys = list(hist.edges.keys())
         assert len(keys) == 4  # 2T × 2dmu
-        c1, cnt1 = hist.get('energy', T=keys[0][0], dmu=keys[0][1])
-        c2, cnt2 = hist.get('energy', T=keys[-1][0], dmu=keys[-1][1])
+        c1, cnt1 = hist.get('energy', T=keys[0].temperature, dmu=keys[0].delta_mu)
+        c2, cnt2 = hist.get('energy', T=keys[-1].temperature, dmu=keys[-1].delta_mu)
         # different conditions can have different edges
         assert len(c1) == 15 and len(c2) == 15
 
@@ -487,39 +514,39 @@ class TestGetAutoThin:
 class TestFilterConditionIndices:
     def test_no_filter(self):
         r = _mcresult(n_temps=2, n_dmus=2)
-        pairs = r._filter_condition_indices()
-        assert pairs == [(0, 0), (0, 1), (1, 0), (1, 1)]
+        keys = r._filter_keys()
+        assert keys == r.conditions.grid_keys()
 
     def test_filter_T_scalar(self):
         r = _mcresult(n_temps=2, n_dmus=1)
         T0 = float(r.conditions.temperatures[0])
-        pairs = r._filter_condition_indices(T=T0)
-        assert pairs == [(0, 0)]
+        keys = r._filter_keys(T=T0)
+        assert keys == [r.conditions.key(T=T0)]
 
     def test_filter_T_list(self):
         r = _mcresult(n_temps=3, n_dmus=1)
         T0 = float(r.conditions.temperatures[0])
         T2 = float(r.conditions.temperatures[2])
-        pairs = r._filter_condition_indices(T=[T0, T2])
-        assert pairs == [(0, 0), (2, 0)]
+        keys = r._filter_keys(T=[T0, T2])
+        assert keys == [r.conditions.key(T=T0), r.conditions.key(T=T2)]
 
     def test_filter_dmu(self):
         r = _mcresult(n_temps=1, n_dmus=2)
         dmu1 = float(r.conditions.delta_mus[1])
-        pairs = r._filter_condition_indices(dmu=dmu1)
-        assert pairs == [(0, 1)]
+        keys = r._filter_keys(dmu=dmu1)
+        assert keys == [r.conditions.key(dmu=dmu1)]
 
     def test_filter_both(self):
         r = _mcresult(n_temps=2, n_dmus=2)
         T1 = float(r.conditions.temperatures[1])
         dmu0 = float(r.conditions.delta_mus[0])
-        pairs = r._filter_condition_indices(T=T1, dmu=dmu0)
-        assert pairs == [(1, 0)]
+        keys = r._filter_keys(T=T1, dmu=dmu0)
+        assert keys == [r.conditions.key(T=T1, dmu=dmu0)]
 
     def test_filter_no_match(self):
         r = _mcresult(n_temps=1, n_dmus=1)
-        pairs = r._filter_condition_indices(T=999.0)
-        assert pairs == []
+        keys = r._filter_keys(T=999.0)
+        assert keys == []
 
 
 class TestTable:
@@ -583,7 +610,7 @@ class TestDiagnosticEdges:
         })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates={_single_key(): np.full(2, 0.5)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=20,
@@ -624,7 +651,7 @@ class TestBinAdvanced:
         chains = _flat_chains({'energy': [[1.0] * 10, [1.0] * 10]})
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates={_single_key(): np.full(2, 0.5)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=10,
@@ -637,13 +664,13 @@ class TestBinAdvanced:
     def test_bin_multidim_observable(self):
         # chain with array values → expands to _0, _1, ...
         rng = np.random.default_rng(42)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 20)),
-            'vec': rng.normal(size=(1, 1, 2, 20, 3)),
-        }
+        chains = _single_point_chains({
+            'energy': rng.normal(size=(2, 20)),
+            'vec': rng.normal(size=(2, 20, 3)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=20,
@@ -696,15 +723,14 @@ class TestHistogramResultEdges:
 
     def test_mean_std_empty(self):
         # Histogram with all zero counts
-        cond = _conditions()
-        key = (float(cond.temperatures[0]), float(cond.delta_mus[0]))
+        key = _single_key(walkers=1)
         edges = np.linspace(0, 1, 11)
         counts = {key: {'energy': [np.zeros(10, dtype=np.int64)]}}
         edge_dict = {key: {'energy': edges}}
         h = HistogramResult(
             counts=counts,
             edges=edge_dict,
-            acceptance_rates=np.zeros((1, 1, 1)),
+            acceptance_rates={key: np.zeros(1)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=1),
             sweeps=0,
@@ -739,34 +765,6 @@ class TestNormaliseEdges:
 
 
 # ═══════════════════════════════════════════════════════════════
-# _condition_key
-# ═══════════════════════════════════════════════════════════════
-
-class TestConditionKey:
-    def test_both_provided(self):
-        keys = {(300.0, 0.1): None, (600.0, 0.2): None}
-        assert _condition_key(keys, 600.0, 0.2) == (600.0, 0.2)
-
-    def test_defaults_from_first(self):
-        keys = {(300.0, 0.1): None, (600.0, 0.2): None}
-        assert _condition_key(keys, None, None) == (300.0, 0.1)
-
-    def test_partial_default_T(self):
-        keys = {(300.0, 0.1): None}
-        assert _condition_key(keys, None, 0.5) == (300.0, 0.5)
-
-    def test_partial_default_dmu(self):
-        keys = {(300.0, 0.1): None}
-        assert _condition_key(keys, 800.0, None) == (800.0, 0.1)
-
-    def test_coerces_to_float(self):
-        keys = {(300.0, 0.1): None}
-        result = _condition_key(keys, 300, 0)
-        assert isinstance(result[0], float)
-        assert isinstance(result[1], float)
-
-
-# ═══════════════════════════════════════════════════════════════
 # _combine_stats
 # ═══════════════════════════════════════════════════════════════
 
@@ -774,13 +772,13 @@ class TestTableEdges:
     def test_table_multidim_observable(self):
         # chain with array values → table wraps them in object column
         rng = np.random.default_rng(7)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 10)),
-            'vec': rng.normal(size=(1, 1, 2, 10, 3)),
-        }
+        chains = _single_point_chains({
+            'energy': rng.normal(size=(2, 10)),
+            'vec': rng.normal(size=(2, 10, 3)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=10,
@@ -792,13 +790,13 @@ class TestTableEdges:
 
 class TestDiagnosticEdges2:
     def test_gelman_rubin_empty_chains(self):
-        chains = {
-            'energy': np.zeros((1, 1, 2, 0)),
-            'n_Au': np.zeros((1, 1, 2, 0)),
-        }
+        chains = _single_point_chains({
+            'energy': np.zeros((2, 0)),
+            'n_Au': np.zeros((2, 0)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=0,
@@ -818,13 +816,13 @@ class TestDiagnosticEdges2:
 class TestBinEdgeCases:
     def test_bin_empty_walker_chains(self):
         # One observable has empty chains → bin skips it
-        chains = {
-            'energy': np.random.default_rng(0).normal(size=(1, 1, 2, 10)),
-            'empty': np.zeros((1, 1, 2, 0)),
-        }
+        chains = _single_point_chains({
+            'energy': np.random.default_rng(0).normal(size=(2, 10)),
+            'empty': np.zeros((2, 0)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=10,
@@ -839,13 +837,13 @@ class TestBinEdgeCases:
     def test_bin_per_expanded_component_edges(self):
         # Provide edges for individual expanded components (vec_0, vec_1)
         rng = np.random.default_rng(42)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 15)),
-            'vec': rng.normal(size=(1, 1, 2, 15, 2)),
-        }
+        chains = _single_point_chains({
+            'energy': rng.normal(size=(2, 15)),
+            'vec': rng.normal(size=(2, 15, 2)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=15,
@@ -871,7 +869,7 @@ class TestSummaryDiagnostics:
         })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=1,
@@ -889,7 +887,8 @@ class TestCombineStats:
         stats = _combine_stats(a, b)
         assert stats['sweeps'] == 40
         # 10/40 * 0.5 + 30/40 * 0.5 = 0.5
-        np.testing.assert_allclose(stats['acceptance_rates'], 0.5)
+        for rates in stats['acceptance_rates'].values():
+            np.testing.assert_allclose(rates, 0.5)
         assert stats['replica_swap_rates']['T'] == pytest.approx(0.6)
 
     def test_checkpoint_uses_other_structures(self):
@@ -903,30 +902,30 @@ class TestCombineStats:
 # _MCAccumulator
 # ═══════════════════════════════════════════════════════════════
 class TestMCAccumulator:
-    def _make(self, walkers=2):
+    def _make(self, walkers=2, sweeps=1):
         observables = {'energy': lambda s: s, 'n_Au': lambda s: 3}
         expansion = {'energy': None, 'n_Au': None}
         chain_keys = ['energy', 'n_Au']
         temps = np.array([300.0])
         dmus = np.array([0.0])
         return _MCAccumulator(observables, expansion, chain_keys,
-                              temps, dmus, walkers)
+                              temps, dmus, walkers, sweeps)
 
     def test_init_creates_empty_chains(self):
         acc = self._make()
-        assert 'energy' in acc._data
-        assert 'n_Au' in acc._data
-        # _data[name] has shape [nT][nD][nW] = [1][1][2]
-        assert len(acc._data['energy'][0][0]) == 2
-        assert acc._data['energy'][0][0][0] == []
+        # _data is keyed by GridKey; each bucket is empty until first record
+        key = GridKey.of(temperature=300.0, delta_mu=0.0)
+        assert key in acc._data
+        assert acc._data[key] == {}
 
     def test_record_appends_values(self):
         acc = self._make()
-        acc.record(0, 0, 0, 1.5, None)
-        acc.record(0, 0, 1, 2.0, None)
-        assert acc._data['energy'][0][0][0] == [1.5]
-        assert acc._data['energy'][0][0][1] == [2.0]
-        assert acc._data['n_Au'][0][0][0] == [3]
+        acc.record(0, 0, 0, 1.5, None, 0)
+        acc.record(0, 0, 1, 2.0, None, 0)
+        key = GridKey.of(temperature=300.0, delta_mu=0.0)
+        assert acc._data[key]['energy'][0, 0] == 1.5
+        assert acc._data[key]['energy'][1, 0] == 2.0
+        assert acc._data[key]['n_Au'][0, 0] == 3
 
     def test_record_with_expansion(self):
         observables = {'vec': lambda s: {'x': 1, 'y': 2}}
@@ -935,17 +934,19 @@ class TestMCAccumulator:
         temps = np.array([300.0])
         dmus = np.array([0.0])
         acc = _MCAccumulator(observables, expansion, chain_keys,
-                             temps, dmus, 1)
-        acc.record(0, 0, 0, 0.0, None)
-        assert acc._data['x'][0][0][0] == [1]
-        assert acc._data['y'][0][0][0] == [2]
+                             temps, dmus, 1, 1)
+        acc.record(0, 0, 0, 0.0, None, 0)
+        key = GridKey.of(temperature=300.0, delta_mu=0.0)
+        assert acc._data[key]['x'][0, 0] == 1
+        assert acc._data[key]['y'][0, 0] == 2
 
     def test_build_returns_mcresult(self):
         acc = self._make()
-        acc.record(0, 0, 0, 1.0, None)
-        acc.record(0, 0, 1, 2.0, None)
+        acc.record(0, 0, 0, 1.0, None, 0)
+        acc.record(0, 0, 1, 2.0, None, 0)
         result = acc.build(
-            acceptance_rates=np.array([[[0.5, 0.5]]]),
+            acceptance_rates={
+                GridKey.of(temperature=300.0, delta_mu=0.0): np.full(2, 0.5)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=2),
             sweeps=1,
@@ -958,20 +959,22 @@ class TestMCAccumulator:
 # _HistogramAccumulator
 # ═══════════════════════════════════════════════════════════════
 class TestHistogramAccumulator:
+    KEY = GridKey.of(temperature=300.0, delta_mu=0.0)
+
     def _make(self, walkers=1):
         observables = {'energy': lambda s: s}
         expansion = {'energy': None}
         chain_keys = ['energy']
         temps = np.array([300.0])
         dmus = np.array([0.0])
-        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        edges = {self.KEY: {'energy': np.linspace(0, 10, 11)}}
         return _HistogramAccumulator(
             observables, expansion, chain_keys,
-            temps, dmus, walkers, edges, transformers={})
+            temps, dmus, walkers, 1, edges, transformers={})
 
     def test_init_creates_zero_counts(self):
         acc = self._make()
-        key = (300.0, 0.0)
+        key = self.KEY
         assert key in acc.counts
         assert acc.counts[key]['energy'][0].shape == (10,)
         np.testing.assert_array_equal(acc.counts[key]['energy'][0], 0)
@@ -980,7 +983,7 @@ class TestHistogramAccumulator:
         acc = self._make()
         # Value 5.5 → bin index 5 (edges: 0,1,2,...,10)
         acc.record(0, 0, 0, 5.5, None)
-        key = (300.0, 0.0)
+        key = self.KEY
         assert acc.counts[key]['energy'][0][5] == 1
         assert acc.counts[key]['energy'][0].sum() == 1
 
@@ -988,20 +991,20 @@ class TestHistogramAccumulator:
         acc = self._make()
         acc.record(0, 0, 0, -5.0, None)  # below range → bin 0
         acc.record(0, 0, 0, 15.0, None)  # above range → last bin
-        key = (300.0, 0.0)
+        key = self.KEY
         assert acc.counts[key]['energy'][0][0] == 1
         assert acc.counts[key]['energy'][0][-1] == 1
 
     def test_record_with_transformer(self):
         observables = {'energy': lambda s: s}
         expansion = {'energy': None}
-        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        edges = {self.KEY: {'energy': np.linspace(0, 10, 11)}}
         acc = _HistogramAccumulator(
             observables, expansion, ['energy'],
-            np.array([300.0]), np.array([0.0]), 1,
+            np.array([300.0]), np.array([0.0]), 1, 1,
             edges, transformers={'energy': lambda val: val * 2})
         acc.record(0, 0, 0, 2.0, None)  # doubled → 4.0 → bin 4
-        key = (300.0, 0.0)
+        key = self.KEY
         assert acc.counts[key]['energy'][0][4] == 1
 
     def test_record_with_expansion(self):
@@ -1011,26 +1014,26 @@ class TestHistogramAccumulator:
         chain_keys = ['x', 'y']
         temps = np.array([300.0])
         dmus = np.array([0.0])
-        edges = {(300.0, 0.0): {
+        edges = {self.KEY: {
             'x': np.linspace(0, 10, 11),
             'y': np.linspace(0, 10, 11),
         }}
         acc = _HistogramAccumulator(
             observables, expansion, chain_keys,
-            temps, dmus, 1, edges, transformers={})
+            temps, dmus, 1, 1, edges, transformers={})
         acc.record(0, 0, 0, 0.0, None)
-        key = (300.0, 0.0)
+        key = self.KEY
         assert acc.counts[key]['x'][0][3] == 1   # x=3.0 → bin 3
         assert acc.counts[key]['y'][0][7] == 1   # y=7.0 → bin 7
 
     def test_unknown_transformer_key_raises(self):
         observables = {'energy': lambda s: s}
         expansion = {'energy': None}
-        edges = {(300.0, 0.0): {'energy': np.linspace(0, 10, 11)}}
+        edges = {self.KEY: {'energy': np.linspace(0, 10, 11)}}
         with pytest.raises(ValueError, match='unknown observables'):
             _HistogramAccumulator(
                 observables, expansion, ['energy'],
-                np.array([300.0]), np.array([0.0]), 1,
+                np.array([300.0]), np.array([0.0]), 1, 1,
                 edges, transformers={'bogus': lambda v: v})
 
     def test_transformer_keyed_by_parent_receives_dict(self):
@@ -1042,17 +1045,17 @@ class TestHistogramAccumulator:
 
         observables = {'vec': lambda s: {'x': 1.0, 'y': 2.0}}
         expansion = {'vec': ['x', 'y']}
-        edges = {(300.0, 0.0): {
+        edges = {self.KEY: {
             'x': np.linspace(0, 10, 11),
             'y': np.linspace(0, 10, 11),
         }}
         acc = _HistogramAccumulator(
             observables, expansion, ['x', 'y'],
-            np.array([300.0]), np.array([0.0]), 1,
+            np.array([300.0]), np.array([0.0]), 1, 1,
             edges, transformers={'vec': tr})
         acc.record(0, 0, 0, 0.0, None)
         acc.record(0, 0, 0, 0.0, None)
-        key = (300.0, 0.0)
+        key = self.KEY
         # x: 1*2 = 2 → bin 2; y: 2+1 = 3 → bin 3 (twice)
         assert acc.counts[key]['x'][0][2] == 2
         assert acc.counts[key]['y'][0][3] == 2
@@ -1062,7 +1065,7 @@ class TestHistogramAccumulator:
         acc = self._make()
         acc.record(0, 0, 0, 5.0, None)
         result = acc.build(
-            acceptance_rates=np.array([[[0.5]]]),
+            acceptance_rates={self.KEY: np.full(1, 0.5)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_checkpoint(walkers=1),
             sweeps=1,
@@ -1075,14 +1078,14 @@ class TestHistogramAccumulator:
 # ═══════════════════════════════════════════════════════════════
 def _hist_result(walkers=2, n_bins=10):
     """Build a minimal HistogramResult for testing."""
-    key = (300.0, 0.0)
+    key = _single_key(walkers)
     edges = {key: {'energy': np.linspace(0, 10, n_bins + 1)}}
     counts = {key: {'energy': [np.ones(n_bins, dtype=np.int64)
                                 for _ in range(walkers)]}}
     return HistogramResult(
         counts=counts,
         edges=edges,
-        acceptance_rates=np.array([[[0.5] * walkers]]),
+        acceptance_rates={key: np.full(walkers, 0.5)},
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
         checkpoint=_checkpoint(walkers=walkers),
         sweeps=100,
@@ -1119,7 +1122,7 @@ class TestHistogramResultExtended:
         a = _hist_result(walkers=1, n_bins=5)
         b = _hist_result(walkers=1, n_bins=5)
         c = a.combine(b)
-        key = (300.0, 0.0)
+        key = _single_key(1)
         np.testing.assert_array_equal(c.counts[key]['energy'][0], 2)
         assert c.sweeps == 200
 
@@ -1153,8 +1156,8 @@ class TestHistogramResultExtended:
         # but no 'energy' chain.
         cp = _checkpoint(walkers=2)
         mc = MCResult(
-            chains={'other': np.zeros((1, 1, 2, 5))},
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            chains=_single_point_chains({'other': np.zeros((2, 5))}),
+            acceptance_rates=_single_rates(2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=cp,
             sweeps=5,
@@ -1171,20 +1174,22 @@ class TestHistogramResultExtended:
     def test_combine_with_mcresult_wrong_conditions_raises(self):
         h = _hist_result(walkers=2)
         # _hist_result uses (300, 0); build an mc at a different temperature.
-        mc = MCResult(
-            chains={'energy': np.zeros((1, 1, 2, 5))},
-            acceptance_rates=np.full((1, 1, 2), 0.5),
-            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
-            checkpoint=Checkpoint(
-                conditions=Conditions(
-                    temperatures=[999.0], delta_mus=[0.0],
-                    compositions=[[float('nan')]], elements=['Au', 'Pt'],
-                ),
-                structures=[[[None] * 2]],
+        cp = Checkpoint(
+            conditions=Conditions(
+                temperatures=[999.0], delta_mus=[0.0],
+                compositions=[[float('nan')]], elements=['Au', 'Pt'],
             ),
+            structures=[[[None] * 2]],
+        )
+        other_key = cp.conditions.grid_keys()[0]
+        mc = MCResult(
+            chains={other_key: {'energy': np.zeros((2, 5))}},
+            acceptance_rates={other_key: np.full(2, 0.5)},
+            replica_swap_rates={'T': 0.0, 'dmu': 0.0},
+            checkpoint=cp,
             sweeps=5,
         )
-        with pytest.raises(ValueError, match='condition grid mismatch'):
+        with pytest.raises(ValueError, match='identical grid keys'):
             h.combine(mc)
 
     def test_repr(self):
@@ -1195,41 +1200,17 @@ class TestHistogramResultExtended:
 
 
 # ═══════════════════════════════════════════════════════════════
-# __setstate__ migration (old pickle format)
+# Pickle round-trip (grid-major format)
 # ═══════════════════════════════════════════════════════════════
-class TestSetstateMigration:
-    def test_old_nested_dict_format_migrates(self):
-        """Pickles using old {(T,dmu): {name: [[samples]]}} format migrate."""
-        cp = _checkpoint(n_temps=1, n_dmus=1, walkers=2)
-        T = float(cp.conditions.temperatures[0])
-        dmu = float(cp.conditions.delta_mus[0])
-        # Build old-format chains: {(T, dmu): {name: [walker_list]}}
-        old_chains = {
-            (T, dmu): {
-                'energy': [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
-            }
-        }
-        state = {
-            'chains': old_chains,
-            'checkpoint': cp,
-            'acceptance_rates': np.array([[[0.5, 0.5]]]),
-            'replica_swap_rates': {'T': 0.0, 'dmu': 0.0},
-            'sweeps': 3,
-        }
-        result = MCResult.__new__(MCResult)
-        result.__setstate__(state)
-        assert 'energy' in result.chains
-        assert result.chains['energy'].shape == (1, 1, 2, 3)
-        np.testing.assert_array_equal(result.chains['energy'][0, 0, 0], [1, 2, 3])
-        np.testing.assert_array_equal(result.chains['energy'][0, 0, 1], [4, 5, 6])
-
+class TestPickleRoundTrip:
     def test_new_format_passes_through(self):
-        """New-format pickles don't trigger migration."""
+        """New-format pickles round-trip through attrs unchanged."""
         r = _mcresult(n_samples=5)
         data = pickle.dumps(r)
         r2 = pickle.loads(data)
-        assert isinstance(r2.chains['energy'], np.ndarray)
-        assert r2.chains['energy'].shape == r.chains['energy'].shape
+        key = _single_key()
+        assert isinstance(r2.chains[key]['energy'], np.ndarray)
+        assert r2.chains[key]['energy'].shape == r.chains[key]['energy'].shape
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1239,13 +1220,13 @@ class TestGelmanRubinMultiDim:
     def test_multidim_observable_flattens(self):
         """gelman_rubin reshapes >2D observables to (nW, nS*...)."""
         rng = np.random.default_rng(42)
-        # Shape: (1T, 1D, 2W, 10S, 3) — e.g. a 3-component vector observable
-        chains = {
-            'vec': rng.normal(size=(1, 1, 2, 10, 3)),
-        }
+        # Per-walker (2W, 10S, 3) — e.g. a 3-component vector observable
+        chains = _single_point_chains({
+            'vec': rng.normal(size=(2, 10, 3)),
+        })
         cp = _checkpoint(n_temps=1, n_dmus=1, walkers=2)
         r = MCResult(chains=chains, checkpoint=cp,
-                     acceptance_rates=np.array([[[0.5, 0.5]]]),
+                     acceptance_rates=_single_rates(2),
                      replica_swap_rates={'T': 0.0, 'dmu': 0.0},
                      sweeps=10)
         rhat = r.gelman_rubin('vec')

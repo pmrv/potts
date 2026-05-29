@@ -218,17 +218,20 @@ class TestTableConstantObservableRegression:
         # walkers=2, sweeps=2000. A second observable "volume" is
         # constant — must not drive thinning.
         sweeps, walkers = 2000, 2
-        chains = {
-            'energy': np.stack(
-                [_ar1(0.5, sweeps, seed=s) for s in range(walkers)]
-            )[np.newaxis, np.newaxis],  # (1, 1, nW, nS)
-            'volume': np.full((1, 1, walkers, sweeps), 543.338496),
-        }
         cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
         cp = Checkpoint(cond, [[[None] * walkers]])
+        key = cond.grid_keys()[0]
+        chains = {
+            key: {
+                'energy': np.stack(
+                    [_ar1(0.5, sweeps, seed=s) for s in range(walkers)]
+                ),  # (nW, nS)
+                'volume': np.full((walkers, sweeps), 543.338496),
+            }
+        }
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, walkers), 0.5),
+            acceptance_rates={key: np.full(walkers, 0.5)},
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=cp,
             sweeps=sweeps,

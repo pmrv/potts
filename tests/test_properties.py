@@ -7,9 +7,9 @@ from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
 from sgc import (
-    MCResult, HistogramResult, Conditions, Checkpoint,
+    GridKey, MCResult, HistogramResult, Conditions, Checkpoint,
     _integrated_autocorr, _tau_stride, _normalise_edges,
-    _condition_key, _combine_stats,
+    _combine_stats,
     _MCAccumulator, _HistogramAccumulator,
 )
 
@@ -62,23 +62,41 @@ def mcresult_st(draw, max_temps=3, max_dmus=3, max_walkers=4, max_samples=30):
     n_w = draw(st.integers(2, max_walkers))  # >=2 for gelman_rubin
     n_s = draw(st.integers(5, max_samples))
     rng = np.random.default_rng(draw(st.integers(0, 2**31)))
-    chains = {
-        'energy': rng.normal(size=(n_t, n_d, n_w, n_s)),
-        'n_Au': rng.integers(0, 10, size=(n_t, n_d, n_w, n_s)).astype(float),
-    }
     cond = Conditions(
         np.linspace(300, 300 * n_t, n_t),
         np.linspace(-0.5, 0.5, n_d) if n_d > 1 else np.zeros(1),
         np.full((n_t, n_d), 0.5),
         np.array(['Au', 'Cu']),
     )
+    chains = {}
+    rates = {}
+    for key in cond.grid_keys():
+        chains[key] = {
+            'energy': rng.normal(size=(n_w, n_s)),
+            'n_Au': rng.integers(0, 10, size=(n_w, n_s)).astype(float),
+        }
+        rates[key] = rng.random(n_w)
     cp = Checkpoint(cond, [[[None] * n_w] * n_d] * n_t)
     return MCResult(
         chains=chains,
-        acceptance_rates=rng.random((n_t, n_d, n_w)),
+        acceptance_rates=rates,
         replica_swap_rates={'T': rng.random(), 'dmu': rng.random()},
         checkpoint=cp,
         sweeps=n_s,
+    )
+
+
+def _single_point_result(seed, n_s=10):
+    """Synthetic single-point (one GridKey, 2-walker) MCResult."""
+    rng = np.random.default_rng(seed)
+    cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
+    key = cond.grid_keys()[0]
+    cp = Checkpoint(cond, [[[None, None]]])
+    return MCResult(
+        chains={key: {'energy': rng.normal(size=(2, n_s))}},
+        acceptance_rates={key: np.full(2, 0.5)},
+        replica_swap_rates={'T': 0.5, 'dmu': 0.5},
+        checkpoint=cp, sweeps=n_s,
     )
 
 
@@ -231,9 +249,10 @@ class TestMCResultProperties:
         r2 = pickle.loads(pickle.dumps(result))
         assert r2.sweeps == result.sweeps
         assert r2.observable_names == result.observable_names
-        for name in result.observable_names:
-            np.testing.assert_array_equal(r2.chains[name],
-                                          result.chains[name])
+        for key in result.chains:
+            for name in result.observable_names:
+                np.testing.assert_array_equal(r2.chains[key][name],
+                                              result.chains[key][name])
 
     @given(result=mcresult_st())
     @settings(max_examples=20, deadline=5000,
@@ -250,8 +269,9 @@ class TestMCResultProperties:
         r2 = result.drop('n_Au')
         assert 'energy' in r2.observable_names
         assert 'n_Au' not in r2.observable_names
-        np.testing.assert_array_equal(r2.chains['energy'],
-                                      result.chains['energy'])
+        for key in result.chains:
+            np.testing.assert_array_equal(r2.chains[key]['energy'],
+                                          result.chains[key]['energy'])
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -268,18 +288,8 @@ class TestCombineProperties:
     @settings(max_examples=20, deadline=5000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_combine_n_steps_is_sum(self, seed_a, seed_b, n_s_a, n_s_b):
-        def make(seed, n_s):
-            rng = np.random.default_rng(seed)
-            chains = {'energy': rng.normal(size=(1, 1, 2, n_s))}
-            cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
-            cp = Checkpoint(cond, [[[None, None]]])
-            return MCResult(
-                chains=chains,
-                acceptance_rates=np.full((1, 1, 2), 0.5),
-                replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, sweeps=n_s,
-            )
-        a, b = make(seed_a, n_s_a), make(seed_b, n_s_b)
+        a = _single_point_result(seed_a, n_s_a)
+        b = _single_point_result(seed_b, n_s_b)
         c = a.combine(b)
         assert c.sweeps == n_s_a + n_s_b
 
@@ -290,23 +300,13 @@ class TestCombineProperties:
     @settings(max_examples=20, deadline=5000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_combine_chain_concatenation(self, seed_a, seed_b):
-        def make(seed, n_s=10):
-            rng = np.random.default_rng(seed)
-            chains = {'energy': rng.normal(size=(1, 1, 2, n_s))}
-            cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
-            cp = Checkpoint(cond, [[[None, None]]])
-            return MCResult(
-                chains=chains,
-                acceptance_rates=np.full((1, 1, 2), 0.5),
-                replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, sweeps=n_s,
-            )
-        a, b = make(seed_a), make(seed_b)
+        a, b = _single_point_result(seed_a), _single_point_result(seed_b)
         c = a.combine(b)
+        key = next(iter(c.chains))
         for w in range(2):
-            expected = np.concatenate([a.chains['energy'][0, 0, w],
-                                       b.chains['energy'][0, 0, w]])
-            np.testing.assert_array_equal(c.chains['energy'][0, 0, w],
+            expected = np.concatenate([a.chains[key]['energy'][w],
+                                       b.chains[key]['energy'][w]])
+            np.testing.assert_array_equal(c.chains[key]['energy'][w],
                                           expected)
 
 
@@ -386,19 +386,7 @@ class TestHistogramCombineProperties:
     @settings(max_examples=15, deadline=10000,
               suppress_health_check=[HealthCheck.too_slow])
     def test_combine_sums_counts(self, seed_a, seed_b, n_bins):
-        def make(seed, n_s=10):
-            rng = np.random.default_rng(seed)
-            chains = {'energy': rng.normal(size=(1, 1, 2, n_s))}
-            cond = Conditions([300.0], [0.0], [[0.5]], ['Au', 'Cu'])
-            cp = Checkpoint(cond, [[[None, None]]])
-            return MCResult(
-                chains=chains,
-                acceptance_rates=np.full((1, 1, 2), 0.5),
-                replica_swap_rates={'T': 0.5, 'dmu': 0.5},
-                checkpoint=cp, sweeps=n_s,
-            )
-
-        a, b = make(seed_a), make(seed_b)
+        a, b = _single_point_result(seed_a), _single_point_result(seed_b)
         ha = a.bin(n_bins)
         hb = b.bin(ha.edges)
         hc = ha.combine(hb)
@@ -409,34 +397,6 @@ class TestHistogramCombineProperties:
                         + np.asarray(hb.counts[key]['energy'][w]))
             np.testing.assert_array_equal(
                 hc.counts[key]['energy'][w], expected)
-
-
-# ═══════════════════════════════════════════════════════════════
-# _condition_key
-# ═══════════════════════════════════════════════════════════════
-
-class TestConditionKeyProperties:
-    @given(T=finite_floats, dmu=finite_floats)
-    def test_both_provided_returns_exact(self, T, dmu):
-        keys = {(300.0, 0.0): None}
-        result = _condition_key(keys, T, dmu)
-        assert result == (float(T), float(dmu))
-
-    @given(T=finite_floats)
-    def test_none_dmu_defaults(self, T):
-        keys = {(300.0, 0.5): None}
-        result = _condition_key(keys, T, None)
-        assert result == (float(T), 0.5)
-
-    @given(dmu=finite_floats)
-    def test_none_T_defaults(self, dmu):
-        keys = {(300.0, 0.5): None}
-        result = _condition_key(keys, None, dmu)
-        assert result == (300.0, float(dmu))
-
-    def test_both_none(self):
-        keys = {(300.0, 0.5): None}
-        assert _condition_key(keys, None, None) == (300.0, 0.5)
 
 
 # ═══════════════════════════════════════════════════════════════

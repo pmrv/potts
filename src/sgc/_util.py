@@ -86,25 +86,16 @@ def _integrated_autocorr(x: np.ndarray, c: float = 5.0) -> float:
 
 # ── condition / result helpers ─────────────────────────────────
 
-def _condition_key(keys, T, dmu) -> Tuple[float, float]:
-    """Resolve (T, dmu) with None-defaulting to the first condition key."""
-    if T is None or dmu is None:
-        first = next(iter(keys))
-        T   = T   if T   is not None else first[0]
-        dmu = dmu if dmu is not None else first[1]
-    return (float(T), float(dmu))
-
-
 def _combine_stats(self_result, other_result) -> dict:
     """Weighted-average acceptance rates and swap rates for combine()."""
     from sgc._results import Checkpoint
     ow, nw = self_result.sweeps, other_result.sweeps
     total = ow + nw
     return dict(
-        acceptance_rates=(
-            self_result.acceptance_rates * ow
-            + other_result.acceptance_rates * nw
-        ) / total,
+        acceptance_rates={
+            key: (rates * ow + other_result.acceptance_rates[key] * nw) / total
+            for key, rates in self_result.acceptance_rates.items()
+        },
         replica_swap_rates={
             k: (self_result.replica_swap_rates[k] * ow
                 + other_result.replica_swap_rates[k] * nw) / total

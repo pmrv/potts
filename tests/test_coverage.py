@@ -33,16 +33,36 @@ def _ckpt(n_temps=1, n_dmus=1, walkers=2):
     return Checkpoint(cond, structs)
 
 
+def _grid_chains(cond, obs_specs, walkers, n_samples, rng):
+    """Build grid-major chains {GridKey: {name: ndarray(nW, nS, *shape)}}.
+
+    *obs_specs* maps name -> callable(rng, size) producing one grid point's
+    array of shape (walkers, n_samples, *trailing).
+    """
+    chains = {}
+    for key in cond.grid_keys():
+        chains[key] = {name: fn(rng, (walkers, n_samples))
+                       for name, fn in obs_specs.items()}
+    return chains
+
+
+def _grid_rates(cond, walkers, value=0.5):
+    return {key: np.full(walkers, value) for key in cond.grid_keys()}
+
+
 def _make_mc(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0,
              expansion=None):
     rng = np.random.default_rng(seed)
-    chains = {
-        'energy': rng.normal(size=(n_temps, n_dmus, walkers, n_samples)),
-        'n_Au': rng.integers(0, 10, size=(n_temps, n_dmus, walkers, n_samples)).astype(float),
-    }
+    cond = _cond(n_temps, n_dmus)
+    chains = {}
+    for key in cond.grid_keys():
+        chains[key] = {
+            'energy': rng.normal(size=(walkers, n_samples)),
+            'n_Au': rng.integers(0, 10, size=(walkers, n_samples)).astype(float),
+        }
     kwargs = dict(
         chains=chains,
-        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
+        acceptance_rates=_grid_rates(cond, walkers),
         replica_swap_rates={'T': 0.6, 'dmu': 0.4},
         checkpoint=_ckpt(n_temps, n_dmus, walkers),
         sweeps=n_samples,
@@ -50,6 +70,14 @@ def _make_mc(n_temps=1, n_dmus=1, walkers=2, n_samples=20, seed=0,
     if expansion is not None:
         kwargs['expansion'] = expansion
     return MCResult(**kwargs)
+
+
+def _single_chains(obs_dict, cond=None):
+    """Wrap {name: ndarray(nW, nS, ...)} into grid-major form for the
+    single grid point of *cond* (default 1x1)."""
+    cond = cond or _cond()
+    key = cond.grid_keys()[0]
+    return {key: {name: np.asarray(v) for name, v in obs_dict.items()}}
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -64,13 +92,13 @@ class TestMCResultExpansion:
     def test_expand_keys_parent_with_children(self):
         # Synthesize an expanded observable: parent 'comp' -> ['n_Au']
         rng = np.random.default_rng(0)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 10)),
-            'n_Au':   rng.normal(size=(1, 1, 2, 10)),
-        }
+        chains = _single_chains({
+            'energy': rng.normal(size=(2, 10)),
+            'n_Au':   rng.normal(size=(2, 10)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -92,13 +120,12 @@ class TestMCResultExpansion:
 
     def test_samples_multi_component(self):
         rng = np.random.default_rng(0)
-        chains = {
-            f'd_{i}': rng.normal(size=(1, 1, 2, 10)) for i in range(3)
-        }
-        chains['energy'] = rng.normal(size=(1, 1, 2, 10))
+        obs = {f'd_{i}': rng.normal(size=(2, 10)) for i in range(3)}
+        obs['energy'] = rng.normal(size=(2, 10))
+        chains = _single_chains(obs)
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -132,14 +159,14 @@ class TestMCResultExpansion:
 class TestMCResultDropExpansion:
     def test_drop_parent_removes_entry(self):
         rng = np.random.default_rng(0)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 10)),
-            'd_0':    rng.normal(size=(1, 1, 2, 10)),
-            'd_1':    rng.normal(size=(1, 1, 2, 10)),
-        }
+        chains = _single_chains({
+            'energy': rng.normal(size=(2, 10)),
+            'd_0':    rng.normal(size=(2, 10)),
+            'd_1':    rng.normal(size=(2, 10)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -150,14 +177,14 @@ class TestMCResultDropExpansion:
 
     def test_drop_expanded_child_shrinks_list(self):
         rng = np.random.default_rng(0)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 10)),
-            'd_0':    rng.normal(size=(1, 1, 2, 10)),
-            'd_1':    rng.normal(size=(1, 1, 2, 10)),
-        }
+        chains = _single_chains({
+            'energy': rng.normal(size=(2, 10)),
+            'd_0':    rng.normal(size=(2, 10)),
+            'd_1':    rng.normal(size=(2, 10)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -168,13 +195,13 @@ class TestMCResultDropExpansion:
 
     def test_drop_last_expanded_child_replaces_with_none(self):
         rng = np.random.default_rng(0)
-        chains = {
-            'energy': rng.normal(size=(1, 1, 2, 10)),
-            'd_0':    rng.normal(size=(1, 1, 2, 10)),
-        }
+        chains = _single_chains({
+            'energy': rng.normal(size=(2, 10)),
+            'd_0':    rng.normal(size=(2, 10)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -193,10 +220,10 @@ class TestSummaryAutocorrException:
         # autocorrelation_time defaults to name='energy'; if absent,
         # KeyError propagates inside summary() and is caught.
         rng = np.random.default_rng(0)
-        chains = {'temperature_obs': rng.normal(size=(1, 1, 2, 20))}
+        chains = _single_chains({'temperature_obs': rng.normal(size=(2, 20))})
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=20,
@@ -212,12 +239,12 @@ class TestSummaryAutocorrException:
         # so std=0 → effective_sample_size returns NaN safely.
         # Force exception: provide chain with NaN values that crash.
         rng = np.random.default_rng(0)
-        chains = {
-            'energy': np.full((1, 1, 2, 5), np.nan),
-        }
+        chains = _single_chains({
+            'energy': np.full((2, 5), np.nan),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=5,
@@ -234,14 +261,14 @@ class TestSummaryAutocorrException:
 class TestBinVectorTransformer:
     def test_bin_vector_with_transformer(self):
         rng = np.random.default_rng(0)
-        # vector chain shape (1, 1, 2, 10, 3)
-        chains = {
-            'descriptors': rng.normal(size=(1, 1, 2, 10, 3)),
-            'energy':      rng.normal(size=(1, 1, 2, 10)),
-        }
+        # vector chain shape per walker (2, 10, 3)
+        chains = _single_chains({
+            'descriptors': rng.normal(size=(2, 10, 3)),
+            'energy':      rng.normal(size=(2, 10)),
+        })
         r = MCResult(
             chains=chains,
-            acceptance_rates=np.full((1, 1, 2), 0.5),
+            acceptance_rates=_grid_rates(_cond(), 2),
             replica_swap_rates={'T': 0.0, 'dmu': 0.0},
             checkpoint=_ckpt(),
             sweeps=10,
@@ -274,7 +301,7 @@ class TestSetStateTuple:
         new = MCResult.__new__(MCResult)
         new.__setstate__(state)
         assert new.sweeps == r.sweeps
-        assert 'energy' in new.chains
+        assert 'energy' in new.observable_names
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -282,9 +309,8 @@ class TestSetStateTuple:
 # ═══════════════════════════════════════════════════════════════
 
 def _make_hist(n_temps=1, n_dmus=1, walkers=2, n_bins=8, expansion=None):
-    temps = np.linspace(300.0, 300.0 * n_temps, n_temps)
-    dmus = np.linspace(-0.1, 0.1, n_dmus) if n_dmus > 1 else np.zeros(1)
-    keys = [(float(T), float(d)) for T in temps for d in dmus]
+    cond = _cond(n_temps, n_dmus)
+    keys = cond.grid_keys()
     edges = {k: {'energy': np.linspace(-1, 1, n_bins + 1),
                  'n_Au':   np.linspace(0, 10, n_bins + 1)} for k in keys}
     counts = {k: {'energy': [np.ones(n_bins, dtype=np.int64) for _ in range(walkers)],
@@ -292,7 +318,7 @@ def _make_hist(n_temps=1, n_dmus=1, walkers=2, n_bins=8, expansion=None):
               for k in keys}
     kwargs = dict(
         counts=counts, edges=edges,
-        acceptance_rates=np.full((n_temps, n_dmus, walkers), 0.5),
+        acceptance_rates={k: np.full(walkers, 0.5) for k in keys},
         replica_swap_rates={'T': 0.0, 'dmu': 0.0},
         checkpoint=_ckpt(n_temps, n_dmus, walkers),
         sweeps=n_bins,
@@ -502,7 +528,8 @@ class TestSamplerInternals:
         }
         h = sgc.run_histogram(temperatures=300, delta_mu=0.5,
                               bin_spec=bin_spec, sweeps=2, progress=False)
-        assert (300.0, 0.5) in h.counts
+        from sgc import GridKey
+        assert GridKey.of(temperature=300.0, delta_mu=0.5) in h.counts
 
 
 class TestSnoopMinimize:
@@ -522,10 +549,12 @@ class TestSnoopMinimize:
 
 class TestHistogramAccumulatorBranches:
     def test_record_skips_obs_not_in_edges_scalar(self):
+        from sgc import GridKey
         temps = np.array([300.0])
         dmus = np.zeros(1)
+        key = GridKey.of(temperature=300.0, delta_mu=0.0)
         # Only edges for 'energy'; 'extra' should be skipped silently.
-        edges = {(300.0, 0.0): {
+        edges = {key: {
             'energy': np.linspace(-1, 1, 5),
         }}
         observables = {'energy': None, 'extra': lambda atoms: 1.0}
@@ -533,20 +562,22 @@ class TestHistogramAccumulatorBranches:
         chain_keys = ['energy', 'extra']
         acc = _HistogramAccumulator(
             observables=observables, expansion=expansion, chain_keys=chain_keys,
-            temps=temps, delta_mus=dmus, n_w=1, edges=edges,
+            temps=temps, delta_mus=dmus, n_w=1, sweeps=1, edges=edges,
             transformers={},
         )
         # Call record with a dummy struct; obs 'extra' returns 1.0,
         # is scalar with expansion=None, and not in cond_edges → skip
         # (covers branch 97->93).
         acc.record(0, 0, 0, 0.0, struct=None)
-        assert 'extra' not in acc.counts[(300.0, 0.0)]
+        assert 'extra' not in acc.counts[key]
 
     def test_record_skips_expanded_key_not_in_edges(self):
+        from sgc import GridKey
         temps = np.array([300.0])
         dmus = np.zeros(1)
+        key = GridKey.of(temperature=300.0, delta_mu=0.0)
         # Edges only for 'd_0'; 'd_1' missing.
-        edges = {(300.0, 0.0): {
+        edges = {key: {
             'd_0': np.linspace(-1, 1, 5),
         }}
         # Expanded observable returns dict with both keys.
@@ -555,10 +586,10 @@ class TestHistogramAccumulatorBranches:
         chain_keys = ['d_0', 'd_1']
         acc = _HistogramAccumulator(
             observables=observables, expansion=expansion, chain_keys=chain_keys,
-            temps=temps, delta_mus=dmus, n_w=1, edges=edges,
+            temps=temps, delta_mus=dmus, n_w=1, sweeps=1, edges=edges,
             transformers={},
         )
         acc.record(0, 0, 0, 0.0, struct=None)
         # branch 101->100 hit: 'd_1' skipped because not in edges.
-        assert 'd_1' not in acc.counts[(300.0, 0.0)]
-        assert 'd_0' in acc.counts[(300.0, 0.0)]
+        assert 'd_1' not in acc.counts[key]
+        assert 'd_0' in acc.counts[key]

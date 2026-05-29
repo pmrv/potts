@@ -8,7 +8,7 @@ from attrs import frozen, field
 from abc import ABC, abstractmethod
 from collections import Counter
 from concurrent.futures import as_completed
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import fleche as fl
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -19,9 +19,10 @@ from sgc._util import (
     _minimize_structure, _normalise_edges,
 )
 from sgc._results import (
-    Conditions, Checkpoint, SnoopResult, MCResult, HistogramResult,
+    GridKey, Conditions, Checkpoint, SnoopResult, MCResult, HistogramResult,
+    _normalise_percondition_bins,
 )
-from sgc._accumulators import _MCAccumulator, _HistogramAccumulator
+from sgc._accumulators import _MCAccumulator, _HistogramAccumulator, _grid_key
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -268,6 +269,10 @@ class EnsembleMC(ABC):
 
     __digest__ = _attrs_digest
 
+    # Canonical samplers carry no μ axis; SGC ones do.  Drives whether
+    # results emit temperature-only GridKeys and empty Conditions.delta_mus.
+    _is_canonical: ClassVar[bool] = False
+
     # ── abstract interface ─────────────────────────────────────
     @abstractmethod
     def _guess_composition(self, T: float, dmu: float) -> Optional[float]:
@@ -361,6 +366,16 @@ class EnsembleMC(ABC):
         return structures, energies
 
     # ── shared continuations ───────────────────────────────────
+    def _resume_delta_mus(self, conditions) -> np.ndarray:
+        """Δμ grid to drive a continuation.
+
+        Canonical results store no Δμ axis, but the internal loop still
+        runs a single (Δμ = 0) column, so restore it here.
+        """
+        if self._is_canonical:
+            return np.zeros(1)
+        return conditions.delta_mus
+
     @fl.fleche(hash_code=True, ignore=('progress', 'workers'))
     def resume(
         self,
@@ -379,7 +394,7 @@ class EnsembleMC(ABC):
         cp = result.checkpoint
         return self._execute(
             temps=cp.conditions.temperatures,
-            delta_mus=cp.conditions.delta_mus,
+            delta_mus=self._resume_delta_mus(cp.conditions),
             sweeps=sweeps,
             burn_in=0,
             progress=progress,
@@ -403,13 +418,13 @@ class EnsembleMC(ABC):
         to merge counts.
         """
         transformer_map = dict(result.transformers)
-        hist_factory = lambda obs, exp, keys, temps, dmus, nw: \
-            _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
-                                  result.edges, transformer_map)
+        hist_factory = lambda obs, exp, keys, temps, dmus, nw, sweeps, canonical: \
+            _HistogramAccumulator(obs, exp, keys, temps, dmus, nw, sweeps,
+                                  result.edges, transformer_map, canonical)
         cp = result.checkpoint
         return self._execute(
             temps=cp.conditions.temperatures,
-            delta_mus=cp.conditions.delta_mus,
+            delta_mus=self._resume_delta_mus(cp.conditions),
             sweeps=sweeps,
             burn_in=0,
             progress=progress,
@@ -428,25 +443,24 @@ class EnsembleMC(ABC):
         - ``{name: edges_or_spec}`` -- flat spec, replicated for all conditions.
         """
         _per_condition = (bin_spec
-                          and isinstance(next(iter(bin_spec)), tuple))
+                          and isinstance(next(iter(bin_spec)), (tuple, GridKey)))
         if _per_condition:
-            edges = {k: {n: _normalise_edges(e) for n, e in v.items()}
-                     for k, v in bin_spec.items()}
+            edges = _normalise_percondition_bins(bin_spec)
         else:
             flat = {k: _normalise_edges(v) for k, v in bin_spec.items()}
-            edges = flat  # will be expanded below
         transformer_map = transformers or {}
 
-        def factory(obs, exp, keys, temps, dmus, nw):
+        def factory(obs, exp, keys, temps, dmus, nw, sweeps, canonical):
             if _per_condition:
                 full_edges = edges
             else:
                 full_edges = {
-                    (float(T), float(d)): dict(flat)
-                    for T in temps for d in dmus
+                    _grid_key(temps, dmus, t, d, canonical): dict(flat)
+                    for t in range(len(temps)) for d in range(len(dmus))
                 }
             return _HistogramAccumulator(obs, exp, keys, temps, dmus, nw,
-                                         full_edges, transformer_map)
+                                         sweeps, full_edges, transformer_map,
+                                         canonical)
         return factory
 
     # ── MC primitives ─────────────────────────────────────────
@@ -534,13 +548,16 @@ class EnsembleMC(ABC):
                   betas, delta_mus, structures, energies,
                   rngs, rng_swap, n_accepted, n_proposed,
                   accumulator, n_temps, n_dmus, walkers,
-                  executor, cfg, record):
+                  executor, cfg, record_idx):
         """One full sweep: *sweep_size* MC moves per walker, then replica exchange.
 
-        When *record* is True the final state of each walker is passed to the
-        accumulator.  Returns ``(t_acc, t_att, dmu_acc, dmu_att)`` replica-
-        exchange counts for this sweep.
+        When *record_idx* is not ``None`` the final state of each walker is
+        passed to the accumulator at that production-sample index.  Returns
+        ``(t_acc, t_att, dmu_acc, dmu_att)`` replica-exchange counts for
+        this sweep.
         """
+        record = record_idx is not None
+
         def _apply(t, d, w, struct, energy, rng, n_proposed_, n_accepted_,
                    obs_values):
             rngs[t][d][w] = rng
@@ -549,7 +566,7 @@ class EnsembleMC(ABC):
             n_proposed[t, d, w] += n_proposed_
             n_accepted[t, d, w] += n_accepted_
             if record:
-                accumulator.record_values(t, d, w, obs_values)
+                accumulator.record_values(t, d, w, obs_values, record_idx)
 
         if executor is None:
             for t in range(n_temps):
@@ -693,23 +710,34 @@ class EnsembleMC(ABC):
                         temps, delta_mus, elements, comp_grid,
                         n_temps, n_dmus, walkers, sweeps,
                         t_accepts, t_attempts, dmu_accepts, dmu_attempts,
-                        expansion):
+                        expansion, canonical):
         """Bundle mutable state into a frozen result object."""
-        acceptance_rates = n_accepted / np.maximum(n_proposed, 1)
+        rates = n_accepted / np.maximum(n_proposed, 1)   # (nT, nD, nW)
+        acceptance_rates = {
+            _grid_key(temps, delta_mus, t, d, canonical): rates[t, d]
+            for t in range(n_temps)
+            for d in range(n_dmus)
+        }
         final_structures = [
             [[structures[t][d][w].copy() for w in range(walkers)]
              for d in range(n_dmus)]
             for t in range(n_temps)
         ]
-        comp_array = np.array(
-            [[float(comp_grid[t][d]) if comp_grid[t][d] is not None else np.nan
-              for d in range(n_dmus)]
-             for t in range(n_temps)],
-            dtype=float,
-        )
+        if canonical:
+            # No μ axis: drop delta_mus and the per-μ composition column.
+            result_delta_mus = np.empty(0)
+            comp_array = np.empty((n_temps, 0))
+        else:
+            result_delta_mus = delta_mus
+            comp_array = np.array(
+                [[float(comp_grid[t][d]) if comp_grid[t][d] is not None else np.nan
+                  for d in range(n_dmus)]
+                 for t in range(n_temps)],
+                dtype=float,
+            )
         checkpoint = Checkpoint(
             conditions=Conditions(
-                temperatures=temps, delta_mus=delta_mus,
+                temperatures=temps, delta_mus=result_delta_mus,
                 compositions=comp_array, elements=elements,
             ),
             structures=final_structures,
@@ -771,10 +799,12 @@ class EnsembleMC(ABC):
         expansion, chain_keys = self._probe_observables(
             observables, structures[0][0][0], energies[0, 0, 0])
 
+        canonical = self._is_canonical
         if accumulator_factory is None:
             accumulator_factory = _MCAccumulator
         accumulator = accumulator_factory(
-            observables, expansion, chain_keys, temps, delta_mus, walkers)
+            observables, expansion, chain_keys, temps, delta_mus, walkers,
+            sweeps, canonical)
 
         t_accepts = t_attempts = dmu_accepts = dmu_attempts = 0
         total_sweeps = burn_in + sweeps
@@ -790,7 +820,7 @@ class EnsembleMC(ABC):
                 rngs, rng_swap, n_accepted, n_proposed,
                 accumulator, n_temps, n_dmus, walkers,
                 executor, cfg,
-                record=(sweep >= burn_in),
+                record_idx=(sweep - burn_in if sweep >= burn_in else None),
             )
             t_accepts    += ta
             t_attempts   += tat
@@ -802,7 +832,7 @@ class EnsembleMC(ABC):
             temps, delta_mus, elements, comp_grid,
             n_temps, n_dmus, walkers, sweeps,
             t_accepts, t_attempts, dmu_accepts, dmu_attempts,
-            expansion=expansion,
+            expansion=expansion, canonical=canonical,
         )
 
 
@@ -938,6 +968,8 @@ class CanonicalMC(EnsembleMC):
     """
 
     composition: float = 0.5
+
+    _is_canonical: ClassVar[bool] = True
 
     def _guess_composition(self, T: float, dmu: float) -> Optional[float]:
         return None  # composition is set on the instance

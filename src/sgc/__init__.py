@@ -60,7 +60,6 @@ from sgc._util import (
     kB,
     _integrated_autocorr,
     _tau_stride,
-    _condition_key,
     _combine_stats,
     _normalise_edges,
     _default_observables,

@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from sgc._util import (
     _attrs_digest, _as_float_array, _tau_stride, _thin_stride,
-    _integrated_autocorr, _condition_key, _combine_stats, _normalise_edges,
+    _integrated_autocorr, _combine_stats, _normalise_edges,
 )
 
 
@@ -26,75 +26,75 @@ def _vectorised_bincount(values: np.ndarray, e: np.ndarray, n_bins: int) -> np.n
 
 
 def _fill_histogram_counts(chains, edges, comp_map, chain_shapes,
-                           transformers, walkers, temps, dmus):
+                           transformers, walkers, keys):
     """Bin per-walker chain samples into histogram counts.
 
-    *chains* is a ``{name: ndarray(nT, nD, nW, nS, *shape)}`` dict.
-    Returns ``counts[(T, Δμ)][exp_k][w] -> ndarray(n_bins,)``.
+    *chains* is a grid-major ``{GridKey: {name: ndarray(nW, nS, *shape)}}``
+    dict and *keys* is the iterable of :class:`GridKey`\\ s to process.
+    Returns ``counts[GridKey][exp_k][w] -> ndarray(n_bins,)``.
 
     If a parent observable has a transformer, ``fn(value)`` is applied
     sample-by-sample (Python loop).  Otherwise the per-walker sample
     array is binned in one vectorised call.
     """
-    counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]] = {
+    counts: Dict['GridKey', Dict[str, List[np.ndarray]]] = {
         key: {exp_k: [np.zeros(len(edges[key][exp_k]) - 1, dtype=np.int64)
                       for _ in range(walkers)]
               for exp_k in edges[key]}
         for key in edges
     }
 
-    for t, T in enumerate(temps):
-        for d, dmu in enumerate(dmus):
-            cond_key = (float(T), float(dmu))
-            cond_edges = edges[cond_key]
-            for k, comps in comp_map.items():
-                active = [(exp_k, i) for exp_k, i in comps
-                          if exp_k in cond_edges]
-                if not active:
-                    continue
+    for key in keys:
+        cond_edges = edges[key]
+        bucket = chains[key]
+        for k, comps in comp_map.items():
+            active = [(exp_k, i) for exp_k, i in comps
+                      if exp_k in cond_edges]
+            if not active:
+                continue
 
-                fn = transformers.get(k)
-                is_scalar = (chain_shapes[k] == ())
-                arr = chains[k][t, d]    # (nW, nS, ...)
+            fn = transformers.get(k)
+            is_scalar = (chain_shapes[k] == ())
+            arr = bucket[k]    # (nW, nS, ...)
 
-                if fn is None:
-                    for w in range(walkers):
+            if fn is None:
+                for w in range(walkers):
+                    if is_scalar:
+                        exp_k, _ = active[0]
+                        e = cond_edges[exp_k]
+                        n_bins = len(e) - 1
+                        vals = arr[w].astype(float).ravel()
+                        counts[key][exp_k][w] += \
+                            _vectorised_bincount(vals, e, n_bins)
+                    else:
+                        flat = arr[w].reshape(arr.shape[1], -1).astype(float)
+                        for exp_k, i in active:
+                            e = cond_edges[exp_k]
+                            n_bins = len(e) - 1
+                            counts[key][exp_k][w] += \
+                                _vectorised_bincount(flat[:, i], e, n_bins)
+            else:
+                for w in range(walkers):
+                    for s in range(arr.shape[1]):
+                        v = fn(arr[w, s])
                         if is_scalar:
                             exp_k, _ = active[0]
                             e = cond_edges[exp_k]
-                            n_bins = len(e) - 1
-                            vals = arr[w].astype(float).ravel()
-                            counts[cond_key][exp_k][w] += \
-                                _vectorised_bincount(vals, e, n_bins)
+                            idx = int(np.clip(
+                                np.searchsorted(e, v, 'right') - 1,
+                                0, len(e) - 2,
+                            ))
+                            counts[key][exp_k][w][idx] += 1
                         else:
-                            flat = arr[w].reshape(arr.shape[1], -1).astype(float)
+                            v_flat = np.asarray(v).ravel()
                             for exp_k, i in active:
                                 e = cond_edges[exp_k]
-                                n_bins = len(e) - 1
-                                counts[cond_key][exp_k][w] += \
-                                    _vectorised_bincount(flat[:, i], e, n_bins)
-                else:
-                    for w in range(walkers):
-                        for s in range(arr.shape[1]):
-                            v = fn(arr[w, s])
-                            if is_scalar:
-                                exp_k, _ = active[0]
-                                e = cond_edges[exp_k]
                                 idx = int(np.clip(
-                                    np.searchsorted(e, v, 'right') - 1,
+                                    np.searchsorted(e, float(v_flat[i]),
+                                                    'right') - 1,
                                     0, len(e) - 2,
                                 ))
-                                counts[cond_key][exp_k][w][idx] += 1
-                            else:
-                                v_flat = np.asarray(v).ravel()
-                                for exp_k, i in active:
-                                    e = cond_edges[exp_k]
-                                    idx = int(np.clip(
-                                        np.searchsorted(e, float(v_flat[i]),
-                                                        'right') - 1,
-                                        0, len(e) - 2,
-                                    ))
-                                    counts[cond_key][exp_k][w][idx] += 1
+                                counts[key][exp_k][w][idx] += 1
 
     return counts
 
@@ -157,6 +157,25 @@ class GridKey:
     def __repr__(self) -> str:
         inner = ', '.join(f'{k}={v:g}' for k, v in self.coords)
         return f'GridKey({inner})'
+
+
+def _normalise_percondition_bins(bins) -> Dict['GridKey', Dict[str, np.ndarray]]:
+    """Map a per-condition bin spec to :class:`GridKey`\\ s.
+
+    Accepts keys that are already :class:`GridKey`\\ s, or ``(T,)`` /
+    ``(T, Δμ)`` tuples (the legacy public form).
+    """
+    out: Dict['GridKey', Dict[str, np.ndarray]] = {}
+    for k, v in bins.items():
+        if isinstance(k, GridKey):
+            gk = k
+        else:
+            coords = {'temperature': float(k[0])}
+            if len(k) > 1:
+                coords['delta_mu'] = float(k[1])
+            gk = GridKey.of(**coords)
+        out[gk] = {n: _normalise_edges(e) for n, e in v.items()}
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -302,8 +321,9 @@ class MCResult:
     Access via ``result.get('n_Au')`` etc.
     """
 
-    chains: Dict[str, np.ndarray]          # {obs: ndarray(n_temps, n_dmus, walkers, sweeps, ...)}
-    acceptance_rates: np.ndarray            # (n_temps, n_dmus, walkers)
+    chains: Dict['GridKey', Dict[str, np.ndarray]]
+        # {GridKey: {obs: ndarray(walkers, sweeps, ...)}}
+    acceptance_rates: Dict['GridKey', np.ndarray]   # {GridKey: ndarray(walkers,)}
     replica_swap_rates: Dict[str, float]    # {'T': rate, 'dmu': rate}
     checkpoint: Checkpoint
     sweeps: int
@@ -315,7 +335,7 @@ class MCResult:
     # ── derived properties ────────────────────────────────────
     @property
     def observable_names(self) -> Tuple[str, ...]:
-        return tuple(self.chains.keys())
+        return tuple(next(iter(self.chains.values())).keys())
 
     @property
     def group_names(self) -> Tuple[str, ...]:
@@ -333,13 +353,9 @@ class MCResult:
         return self.checkpoint.walkers
 
     # ── data access ───────────────────────────────────────────
-    def _condition_indices(self, T=None, dmu=None):
-        """Map (T, dmu) floats to integer grid indices. None -> 0."""
-        temps = self.conditions.temperatures
-        dmus  = self.conditions.delta_mus
-        t = 0 if T is None else int(np.flatnonzero(temps == float(T))[0])
-        d = 0 if dmu is None else int(np.flatnonzero(dmus == float(dmu))[0])
-        return t, d
+    def _key(self, T=None, dmu=None) -> 'GridKey':
+        """Resolve a physical (T, Δμ) to the matching :class:`GridKey`."""
+        return self.conditions.key(T, dmu)
 
     def get(
         self,
@@ -371,13 +387,12 @@ class MCResult:
                 f"Available: {self.observable_names}"
             )
 
-        t, d = self._condition_indices(T, dmu)
-        arr = self.chains[name][t, d]           # (nW, nS, ...)
+        key = self._key(T, dmu)
+        arr = self.chains[key][name]            # (nW, nS, ...)
 
         if auto_thin:
-            T_val  = float(self.conditions.temperatures[t])
-            dmu_val = float(self.conditions.delta_mus[d])
-            taus = self.autocorrelation_time(name, T=T_val, dmu=dmu_val)
+            taus = self.autocorrelation_time(
+                name, T=key.temperature, dmu=key.delta_mu)
 
         if walker is not None:
             result = arr[walker]
@@ -405,7 +420,7 @@ class MCResult:
             if name in self.expansion:
                 keys = self.expansion[name]
                 return [name] if keys is None else keys
-        if name in self.chains:
+        if name in self.observable_names:
             return [name]
         raise KeyError(
             f"Unknown observable '{name}'. "
@@ -455,21 +470,23 @@ class MCResult:
         return np.column_stack(arrays)
 
     # ── tabular export ────────────────────────────────────────
-    def _filter_condition_indices(self, T=None, dmu=None):
-        """Return lists of (t, d) index pairs matching the T/dmu filter."""
-        temps = self.conditions.temperatures
-        dmus  = self.conditions.delta_mus
-        if T is not None:
-            ts = {float(T)} if isinstance(T, (int, float, np.floating)) else {float(x) for x in T}
-            t_idx = [i for i, v in enumerate(temps) if float(v) in ts]
-        else:
-            t_idx = list(range(len(temps)))
-        if dmu is not None:
-            ds = {float(dmu)} if isinstance(dmu, (int, float, np.floating)) else {float(x) for x in dmu}
-            d_idx = [i for i, v in enumerate(dmus) if float(v) in ds]
-        else:
-            d_idx = list(range(len(dmus)))
-        return [(t, d) for t in t_idx for d in d_idx]
+    def _filter_keys(self, T=None, dmu=None) -> List['GridKey']:
+        """Return the :class:`GridKey`\\ s matching the T/Δμ filter."""
+        def _as_set(x):
+            if isinstance(x, (int, float, np.floating)):
+                return {float(x)}
+            return {float(v) for v in x}
+
+        t_set = None if T is None else _as_set(T)
+        d_set = None if dmu is None else _as_set(dmu)
+        out = []
+        for key in self.conditions.grid_keys():
+            if t_set is not None and key.temperature not in t_set:
+                continue
+            if d_set is not None and key.delta_mu not in d_set:
+                continue
+            out.append(key)
+        return out
 
     def table(
         self,
@@ -505,13 +522,13 @@ class MCResult:
         else:
             names = [n for n in names if n in self.observable_names]
 
-        pairs = self._filter_condition_indices(T, dmu)
+        keys = self._filter_keys(T, dmu)
+        canonical = self.conditions.is_canonical
+        base_cols = (['temperature', 'walker', 'step'] if canonical
+                     else ['temperature', 'delta_mu', 'walker', 'step'])
 
-        if not pairs:
-            return pd.DataFrame(columns=['temperature', 'delta_mu', 'walker', 'step'] + names)
-
-        temps = self.conditions.temperatures
-        dmus  = self.conditions.delta_mus
+        if not keys:
+            return pd.DataFrame(columns=base_cols + names)
 
         col_temperature: List[np.ndarray] = []
         col_delta_mu:    List[np.ndarray] = []
@@ -519,8 +536,9 @@ class MCResult:
         col_step:        List[np.ndarray] = []
         obs_segs:        Dict[str, List[np.ndarray]] = {n: [] for n in names}
 
-        for t, d in pairs:
-            T_val, dmu_val = float(temps[t]), float(dmus[d])
+        for key in keys:
+            T_val, dmu_val = key.temperature, key.delta_mu
+            bucket = self.chains[key]
             for w in range(self.walkers):
                 if auto_thin:
                     stride = _thin_stride(
@@ -530,24 +548,24 @@ class MCResult:
                 else:
                     stride = 1
 
-                n_raw = self.chains[names[0]].shape[3]
+                n_raw = bucket[names[0]].shape[1]
                 steps = np.arange(0, n_raw, stride)
                 n_out = len(steps)
 
                 col_temperature.append(np.full(n_out, T_val))
-                col_delta_mu.append(np.full(n_out, dmu_val))
+                if not canonical:
+                    col_delta_mu.append(np.full(n_out, dmu_val))
                 col_walker.append(np.full(n_out, w, dtype=np.intp))
                 col_step.append(steps)
 
                 for name in names:
-                    obs_segs[name].append(self.chains[name][t, d, w, ::stride])
+                    obs_segs[name].append(bucket[name][w, ::stride])
 
-        data: Dict[str, Any] = {
-            'temperature': np.concatenate(col_temperature),
-            'delta_mu':    np.concatenate(col_delta_mu),
-            'walker':      np.concatenate(col_walker),
-            'step':        np.concatenate(col_step),
-        }
+        data: Dict[str, Any] = {'temperature': np.concatenate(col_temperature)}
+        if not canonical:
+            data['delta_mu'] = np.concatenate(col_delta_mu)
+        data['walker'] = np.concatenate(col_walker)
+        data['step']   = np.concatenate(col_step)
         for name in names:
             arr = np.concatenate(obs_segs[name])
             if arr.ndim > 1:
@@ -568,8 +586,8 @@ class MCResult:
         Integrated autocorrelation time τ per walker (Sokal 1997).
         Returns shape ``(walkers,)``.
         """
-        t, d = self._condition_indices(T, dmu)
-        arr = self.chains[name][t, d]           # (nW, nS, ...)
+        key = self._key(T, dmu)
+        arr = self.chains[key][name]            # (nW, nS, ...)
         taus = []
         for w in range(self.walkers):
             chain = arr[w].astype(float).ravel()
@@ -589,8 +607,8 @@ class MCResult:
         if self.walkers < 2:
             raise ValueError("Need >= 2 walkers for Gelman-Rubin.")
 
-        t, d = self._condition_indices(T, dmu)
-        mat = self.chains[name][t, d].astype(float)  # (nW, nS)
+        key = self._key(T, dmu)
+        mat = self.chains[key][name].astype(float)  # (nW, nS)
         if mat.ndim > 2:
             mat = mat.reshape(mat.shape[0], -1)
         M, N = mat.shape
@@ -612,30 +630,36 @@ class MCResult:
         self, name: str = 'energy', *, T: Optional[float] = None, dmu: Optional[float] = None,
     ) -> np.ndarray:
         """``N_eff = N_production / tau`` per walker."""
-        t, d = self._condition_indices(T, dmu)
-        T_val  = float(self.conditions.temperatures[t])
-        dmu_val = float(self.conditions.delta_mus[d])
-        taus  = self.autocorrelation_time(name, T=T_val, dmu=dmu_val)
-        n_prod = self.chains[name].shape[3]
+        key = self._key(T, dmu)
+        taus  = self.autocorrelation_time(
+            name, T=key.temperature, dmu=key.delta_mu)
+        n_prod = self.chains[key][name].shape[1]
         return n_prod / taus
 
     # ── display ───────────────────────────────────────────────
     def summary(self) -> str:
+        canonical = self.conditions.is_canonical
+        grid = (f"{self.conditions.n_temps} T × {self.walkers} walkers"
+                if canonical else
+                f"{self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ "
+                f"× {self.walkers} walkers")
         lines = [
             "",
             "══════════════════════════════════════════",
             "  Ensemble SGCMC — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker     : {self.sweeps}",
-            f"  Grid               : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.walkers} walkers",
+            f"  Grid               : {grid}",
             f"  Temperatures       : {self.conditions.temperatures.tolist()} K",
-            f"  Δμ values          : {self.conditions.delta_mus.tolist()} eV",
-            f"  Chains             : {', '.join(self.observable_names)}",
         ]
-        rates = self.acceptance_rates
+        if not canonical:
+            lines.append(
+                f"  Δμ values          : {self.conditions.delta_mus.tolist()} eV")
+        lines.append(f"  Chains             : {', '.join(self.observable_names)}")
+        rates = self.acceptance_rates[self.conditions.key()]
         lines.append(
-            f"  Acceptance (T₀,μ₀) : {rates[0, 0].mean():.2%} "
-            f"(range {rates[0, 0].min():.2%}–{rates[0, 0].max():.2%})"
+            f"  Acceptance (T₀,μ₀) : {rates.mean():.2%} "
+            f"(range {rates.min():.2%}–{rates.max():.2%})"
         )
         if self.conditions.n_temps > 1:
             lines.append(
@@ -667,11 +691,30 @@ class MCResult:
         return "\n".join(lines)
 
     def combine(self, other: 'MCResult') -> 'MCResult':
-        """Concatenate two sequential runs into one MCResult."""
-        combined_chains = {
-            name: np.concatenate([self.chains[name], other.chains[name]], axis=3)
-            for name in self.observable_names
-        }
+        """Concatenate two sequential runs into one MCResult.
+
+        The two results must cover an identical set of grid points (same
+        :class:`GridKey`\\ s) carrying the same observables; any mismatch
+        is a hard error.  Per key, the chains are concatenated along the
+        sweeps axis.
+        """
+        if set(self.chains) != set(other.chains):
+            raise ValueError(
+                "combine requires identical grid keys; "
+                f"self has {sorted(map(repr, self.chains))}, "
+                f"other has {sorted(map(repr, other.chains))}"
+            )
+        combined_chains = {}
+        for key in self.chains:
+            mine, theirs = self.chains[key], other.chains[key]
+            if set(mine) != set(theirs):
+                raise ValueError(
+                    f"observable mismatch at {key!r}: "
+                    f"{sorted(mine)} vs {sorted(theirs)}")
+            combined_chains[key] = {
+                name: np.concatenate([mine[name], theirs[name]], axis=1)
+                for name in mine
+            }
         return MCResult(chains=combined_chains, expansion=self.expansion,
                         **_combine_stats(self, other))
 
@@ -689,7 +732,8 @@ class MCResult:
             else:
                 expansion[parent] = keys
         return MCResult(
-            chains={k: v for k, v in self.chains.items() if k != name},
+            chains={key: {k: v for k, v in bucket.items() if k != name}
+                    for key, bucket in self.chains.items()},
             acceptance_rates=self.acceptance_rates,
             replica_swap_rates=self.replica_swap_rates,
             checkpoint=self.checkpoint,
@@ -751,8 +795,7 @@ class MCResult:
             chain_shapes=chain_shapes,
             transformers=tr,
             walkers=self.walkers,
-            temps=self.conditions.temperatures,
-            dmus=self.conditions.delta_mus,
+            keys=self.conditions.grid_keys(),
         )
         return HistogramResult(
             counts=counts,
@@ -767,9 +810,10 @@ class MCResult:
 
     def _bin_probe_shapes(self):
         """Discover the value shape of each observable chain."""
+        bucket = next(iter(self.chains.values()))
         chain_shapes: Dict[str, tuple] = {}
         for k in self.observable_names:
-            chain_shapes[k] = self.chains[k].shape[4:]  # trailing after (T,D,W,S)
+            chain_shapes[k] = bucket[k].shape[2:]  # trailing after (W, S)
 
         def _component_keys(k, shape):
             if shape == ():
@@ -793,83 +837,50 @@ class MCResult:
         return np.linspace(lo, hi, n_bins + 1)
 
     def _bin_build_edges(self, bins, chain_shapes, comp_map):
-        """Resolve bin edges for every (condition, observable) pair."""
-        temps = self.conditions.temperatures
-        dmus  = self.conditions.delta_mus
-        edges: Dict[Tuple[float, float], Dict[str, np.ndarray]] = {}
-        _per_condition = (isinstance(bins, dict)
-                          and bins
-                          and isinstance(next(iter(bins)), tuple))
+        """Resolve bin edges for every (GridKey, observable) pair."""
+        edges: Dict['GridKey', Dict[str, np.ndarray]] = {}
+        per_condition = (isinstance(bins, dict)
+                         and bins
+                         and isinstance(next(iter(bins)), (tuple, GridKey)))
+        if per_condition:
+            bins = _normalise_percondition_bins(bins)
 
-        for t, T in enumerate(temps):
-            for d, dmu in enumerate(dmus):
-                cond_key = (float(T), float(dmu))
-                cond_edges: Dict[str, np.ndarray] = {}
+        for key in self.conditions.grid_keys():
+            cond_edges: Dict[str, np.ndarray] = {}
 
-                if isinstance(bins, int):
-                    n_bins = bins
-                    for k, comps in comp_map.items():
-                        arr = self.chains[k][t, d]   # (nW, nS, ...)
-                        stacked = arr.reshape(-1, *arr.shape[2:]).astype(float)
-                        if stacked.size == 0:
-                            continue
-                        if chain_shapes[k] == ():
-                            cond_edges[k] = self._auto_edges(stacked, n_bins)
-                        else:
-                            flat = stacked.reshape(len(stacked), -1)
-                            for exp_k, i in comps:
-                                cond_edges[exp_k] = self._auto_edges(
-                                    flat[:, i], n_bins)
-                elif _per_condition:
-                    cond_edges = {k: np.asarray(v)
-                                  for k, v in bins[cond_key].items()}
-                else:
-                    for k, comps in comp_map.items():
-                        if k in bins:
-                            e = _normalise_edges(bins[k])
-                            for exp_k, _ in comps:
-                                cond_edges[exp_k] = e
-                        else:
-                            for exp_k, _ in comps:
-                                if exp_k in bins:
-                                    cond_edges[exp_k] = _normalise_edges(
-                                        bins[exp_k])
+            if isinstance(bins, int):
+                n_bins = bins
+                bucket = self.chains[key]
+                for k, comps in comp_map.items():
+                    arr = bucket[k]   # (nW, nS, ...)
+                    stacked = arr.reshape(-1, *arr.shape[2:]).astype(float)
+                    if stacked.size == 0:
+                        continue
+                    if chain_shapes[k] == ():
+                        cond_edges[k] = self._auto_edges(stacked, n_bins)
+                    else:
+                        flat = stacked.reshape(len(stacked), -1)
+                        for exp_k, i in comps:
+                            cond_edges[exp_k] = self._auto_edges(
+                                flat[:, i], n_bins)
+            elif per_condition:
+                cond_edges = {k: np.asarray(v)
+                              for k, v in bins[key].items()}
+            else:
+                for k, comps in comp_map.items():
+                    if k in bins:
+                        e = _normalise_edges(bins[k])
+                        for exp_k, _ in comps:
+                            cond_edges[exp_k] = e
+                    else:
+                        for exp_k, _ in comps:
+                            if exp_k in bins:
+                                cond_edges[exp_k] = _normalise_edges(
+                                    bins[exp_k])
 
-                edges[cond_key] = cond_edges
+            edges[key] = cond_edges
         return edges
 
-
-    def __getstate__(self):
-        return {a.name: getattr(self, a.name)
-                for a in attrs.fields(type(self))}
-
-    def __setstate__(self, state) -> None:
-        # attrs may pass a tuple or dict depending on protocol
-        if isinstance(state, tuple):
-            names = [a.name for a in attrs.fields(type(self))]
-            state = dict(zip(names, state))
-        # Migrate old nested-dict format to flat {name: ndarray} format.
-        chains = state.get('chains', {})
-        if chains and isinstance(next(iter(chains)), tuple):
-            # Old format: {(T,dmu): {name: [[samples], ...]}}
-            cond = state['checkpoint'].conditions
-            first_obs = next(iter(next(iter(chains.values()))))
-            obs_names = list(next(iter(chains.values())).keys())
-            nW = len(next(iter(chains.values()))[first_obs])
-            nS = max(len(next(iter(chains.values()))[first_obs][0]), 0)
-            nT, nD = len(cond.temperatures), len(cond.delta_mus)
-            new_chains = {}
-            for name in obs_names:
-                arr = np.empty((nT, nD, nW, nS), dtype=float)
-                for t, T in enumerate(cond.temperatures):
-                    for d, dmu in enumerate(cond.delta_mus):
-                        key = (float(T), float(dmu))
-                        for w in range(nW):
-                            arr[t, d, w] = chains[key][name][w]
-                new_chains[name] = arr
-            state['chains'] = new_chains
-        for k, v in state.items():
-            object.__setattr__(self, k, v)
 
     def _format_chains(self) -> str:
         """Compact chain summary: group names with counts for expanded ones."""
@@ -885,11 +896,15 @@ class MCResult:
 
     def __repr__(self) -> str:
         first_obs = self.observable_names[0]
-        n_prod = self.chains[first_obs].shape[3]
+        bucket = next(iter(self.chains.values()))
+        n_prod = bucket[first_obs].shape[1]
+        grid = (f"{self.conditions.n_temps}T"
+                if self.conditions.is_canonical
+                else f"{self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ")
         return (
             f"MCResult(sweeps={self.sweeps}, "
             f"n_production={n_prod}, "
-            f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
+            f"grid={grid}, "
             f"chains={self._format_chains()})"
         )
 
@@ -923,10 +938,10 @@ class HistogramResult:
         of bin edges for that condition.  Bin *i* covers ``[edges[i], edges[i+1])``.
     """
 
-    counts: Dict[Tuple[float, float], Dict[str, List[np.ndarray]]]  # {(T,dmu): {obs: [walker]}}
-    edges:  Dict[Tuple[float, float], Dict[str, np.ndarray]]        # {(T,dmu): {obs: edges}}
+    counts: Dict['GridKey', Dict[str, List[np.ndarray]]]  # {GridKey: {obs: [walker]}}
+    edges:  Dict['GridKey', Dict[str, np.ndarray]]        # {GridKey: {obs: edges}}
 
-    acceptance_rates:   np.ndarray
+    acceptance_rates:   Dict['GridKey', np.ndarray]       # {GridKey: ndarray(walkers,)}
     replica_swap_rates: Dict[str, float]
     checkpoint:         Checkpoint
     sweeps:            int
@@ -957,8 +972,8 @@ class HistogramResult:
     def walkers(self) -> int:
         return self.checkpoint.walkers
 
-    def _condition_key(self, T, dmu) -> Tuple[float, float]:
-        return _condition_key(self.counts, T, dmu)
+    def _condition_key(self, T, dmu) -> 'GridKey':
+        return self.conditions.key(T, dmu)
 
     def _expand_keys(self, name: str) -> List[str]:
         """Return the expanded chain keys for a parent observable name."""
@@ -1050,17 +1065,23 @@ class HistogramResult:
 
     # ── display ───────────────────────────────────────────
     def summary(self) -> str:
-        first = self.observable_names[0] if self.observable_names else '?'
+        canonical = self.conditions.is_canonical
+        grid = (f"{self.conditions.n_temps} T × {self.walkers} walkers"
+                if canonical else
+                f"{self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ "
+                f"× {self.walkers} walkers")
         lines = [
             "",
             "══════════════════════════════════════════",
             "  Histogram SGCMC — Run Summary",
             "══════════════════════════════════════════",
             f"  Steps / walker : {self.sweeps}",
-            f"  Grid           : {self.conditions.n_temps} T × {self.conditions.n_dmus} Δμ × {self.walkers} walkers",
+            f"  Grid           : {grid}",
             f"  Temperatures   : {self.conditions.temperatures.tolist()} K",
-            f"  Δμ values      : {self.conditions.delta_mus.tolist()} eV",
         ]
+        if not canonical:
+            lines.append(
+                f"  Δμ values      : {self.conditions.delta_mus.tolist()} eV")
         first_key = next(iter(self.edges))
         for name in self.observable_names:
             n_bins = len(self.edges[first_key][name]) - 1
@@ -1070,10 +1091,10 @@ class HistogramResult:
                 f"  {name:16s} : {n_bins} bins, "
                 f"mean={mu:.4g}, std={sd:.4g}"
             )
-        rates = self.acceptance_rates
+        rates = self.acceptance_rates[self.conditions.key()]
         lines.append(
-            f"  Acceptance (T₀,μ₀) : {rates[0, 0].mean():.2%} "
-            f"(range {rates[0, 0].min():.2%}–{rates[0, 0].max():.2%})"
+            f"  Acceptance (T₀,μ₀) : {rates.mean():.2%} "
+            f"(range {rates.min():.2%}–{rates.max():.2%})"
         )
         lines.append("══════════════════════════════════════════")
         lines.append("")
@@ -1090,8 +1111,19 @@ class HistogramResult:
           and ``self.edges``, then sums into ``self.counts``.
 
         In both cases ``self``'s edges, transformers, and expansion are
-        preserved on the returned object.
+        preserved on the returned object.  The two results must cover an
+        identical set of grid points; any mismatch is a hard error.
         """
+        if isinstance(other, MCResult):
+            other_keys = set(other.chains)
+        else:
+            other_keys = set(other.counts)
+        if set(self.counts) != other_keys:
+            raise ValueError(
+                "combine requires identical grid keys; "
+                f"self has {sorted(map(repr, self.counts))}, "
+                f"other has {sorted(map(repr, other_keys))}"
+            )
         if isinstance(other, MCResult):
             new_counts = self._bin_mcresult(other)
         else:
@@ -1121,7 +1153,7 @@ class HistogramResult:
 
         Validates that *mc*'s observables, conditions, and walker count
         are compatible with self.  Returns a fresh
-        ``{(T,Δμ): {exp_k: [ndarray, ...]}}`` counts dict.
+        ``{GridKey: {exp_k: [ndarray, ...]}}`` counts dict.
         """
         missing = set(self.observable_names) - set(mc.observable_names)
         if missing:
@@ -1134,15 +1166,11 @@ class HistogramResult:
                 f"walkers mismatch: histogram has {self.walkers}, "
                 f"MCResult has {mc.walkers}"
             )
-        hist_temps = sorted({T for T, _ in self.edges})
-        hist_dmus  = sorted({d for _, d in self.edges})
-        mc_temps = sorted(float(T) for T in mc.conditions.temperatures)
-        mc_dmus  = sorted(float(d) for d in mc.conditions.delta_mus)
-        if hist_temps != mc_temps or hist_dmus != mc_dmus:
+        if set(self.edges) != set(mc.chains):
             raise ValueError(
                 f"condition grid mismatch: histogram has "
-                f"T={hist_temps}, Δμ={hist_dmus}; MCResult has "
-                f"T={mc_temps}, Δμ={mc_dmus}"
+                f"{sorted(map(repr, self.edges))}; MCResult has "
+                f"{sorted(map(repr, mc.chains))}"
             )
         chain_shapes, comp_map = mc._bin_probe_shapes()
         return _fill_histogram_counts(
@@ -1152,8 +1180,7 @@ class HistogramResult:
             chain_shapes=chain_shapes,
             transformers=self.transformers,
             walkers=mc.walkers,
-            temps=mc.conditions.temperatures,
-            dmus=mc.conditions.delta_mus,
+            keys=mc.conditions.grid_keys(),
         )
 
     def drop(self, name: str) -> 'HistogramResult':
@@ -1197,9 +1224,12 @@ class HistogramResult:
         first_key = next(iter(self.edges))
         first_obs = self.observable_names[0] if self.observable_names else '?'
         n_bins = len(self.edges[first_key].get(first_obs, [None, None])) - 1
+        grid = (f"{self.conditions.n_temps}T"
+                if self.conditions.is_canonical
+                else f"{self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ")
         return (
             f"HistogramResult(sweeps={self.sweeps}, "
             f"n_bins≈{n_bins}, "
-            f"grid={self.conditions.n_temps}T×{self.conditions.n_dmus}Δμ, "
+            f"grid={grid}, "
             f"observables={self._format_chains()})"
         )

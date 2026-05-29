@@ -57,7 +57,7 @@ def _result_stem(calc_path, structure_path, temperatures, delta_mus=None,
     t_part = f"T{_fmt_floats(sorted(temperatures), 0)}"
     if composition is not None:
         grid_part = f"x{composition:.2f}"
-    elif delta_mus is not None:
+    elif delta_mus:
         grid_part = f"dmu{_fmt_floats(sorted(delta_mus))}"
     else:
         grid_part = ""

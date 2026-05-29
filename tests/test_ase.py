@@ -520,11 +520,10 @@ class TestReplicaSwapRejection:
                 burn_in=burn_in, sweep_size=1, seed=23 + i,
             ).run(temperatures=T, delta_mu=dmu,
                   sweeps=sweeps, progress=False)
-            isolated_means.append(float(r.chains['energy'].mean()))
+            isolated_means.append(float(r.get('energy').mean()))
 
-        joint_e = joint.chains['energy']  # (nT, 1, nW, nS)
         for i, T in enumerate(temps):
-            samples = joint_e[i, 0].ravel()
+            samples = joint.get('energy', T=T, dmu=dmu)
             joint_mean = float(samples.mean())
             # Pooled standard error across the (nW * nS) joint samples
             # plus the isolated reference, padded for chain

@@ -21,7 +21,10 @@ def test_notebook_executes(notebook, _check_nbclient, tmp_path):
     nb = nbformat.read(notebook, as_version=4)
     client = NotebookClient(
         nb,
-        timeout=600,
+        # Generous per-cell budget: the quickstart's main run cell does a
+        # full multi-replica MC run (~10 min on EMT) in one cell and sits
+        # close to the old 600s limit under load.
+        timeout=1800,
         kernel_name="python3",
         resources={"metadata": {"path": str(tmp_path)}},
     )
