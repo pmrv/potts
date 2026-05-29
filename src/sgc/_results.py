@@ -380,6 +380,17 @@ class MCResult:
                     shape ``(walkers, n_production, ...)``.
         auto_thin : If ``True``, thin by the integrated autocorrelation
                     time τ before returning (stride = max(1, round(τ))).
+
+        Notes
+        -----
+        With ``flat=True`` (the default) all walkers are concatenated into
+        one sample set — the standard way to build a point estimate (cf.
+        emcee's ``get_chain(flat=True)``). This is only valid once the
+        walkers have converged to the same distribution; a stuck or poorly
+        mixed walker is silently absorbed into the pooled result. Check
+        :meth:`gelman_rubin` (R̂ ≈ 1) before trusting a pooled mean, and
+        note the samples remain autocorrelated — use ``auto_thin=True`` (or
+        a block bootstrap) for error bars rather than assuming independence.
         """
         if name not in self.observable_names:
             raise KeyError(
