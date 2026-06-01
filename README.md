@@ -1,4 +1,4 @@
-# sgc
+# potts
 
 Ensemble (semi-)grand canonical Monte Carlo for binary alloys, built on
 [ASE](https://wiki.fysik.dtu.dk/ase/).
